@@ -1,10 +1,12 @@
-﻿interface TranslationBoxProps {
+import { countCharacters } from "../utils/text";
+
+interface TranslationBoxProps {
   label: string;
   value: string;
   onChange?: (value: string) => void;
   placeholder?: string;
   readOnly?: boolean;
-  charCount?: boolean;
+  maxLength?: number;
 }
 
 function TranslationBox({
@@ -13,8 +15,11 @@ function TranslationBox({
   onChange,
   placeholder,
   readOnly = false,
-  charCount = false,
+  maxLength,
 }: TranslationBoxProps) {
+  const length = countCharacters(value);
+  const overLimit = maxLength !== undefined && length > maxLength;
+
   return (
     <div className="flex flex-col gap-1 w-full">
       <label className="text-sm font-medium text-gray-600">{label}</label>
@@ -24,13 +29,18 @@ function TranslationBox({
         placeholder={placeholder}
         readOnly={readOnly}
         rows={6}
-        className={`border border-gray-300 rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-          readOnly ? "bg-gray-50" : "bg-white"
-        }`}
+        aria-invalid={overLimit || undefined}
+        className={`border rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 ${
+          overLimit ? "border-red-400 focus:ring-red-500" : "border-gray-300 focus:ring-blue-500"
+        } ${readOnly ? "bg-gray-50" : "bg-white"}`}
       />
-      {charCount && (
-        <span className="text-xs text-gray-400 self-end">
-          {value.length} characters
+      {maxLength !== undefined && (
+        <span
+          aria-live="polite"
+          className={`text-xs self-end ${overLimit ? "text-red-600 font-medium" : "text-gray-400"}`}
+        >
+          {length} / {maxLength} characters
+          {overLimit && ` (${length - maxLength} over the limit)`}
         </span>
       )}
     </div>

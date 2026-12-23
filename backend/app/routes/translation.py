@@ -1,8 +1,26 @@
 ﻿from fastapi import APIRouter
-from app.models.translation import TranslationRequest, TranslationResponse
+
+from app.models.translation import (
+    Language,
+    LanguagesResponse,
+    TranslationRequest,
+    TranslationResponse,
+)
+from app.services.languages import SUPPORTED_LANGUAGES
 from app.services.translator import translate_text
 
 router = APIRouter(prefix="/api", tags=["Translation"])
+
+
+@router.get(
+    "/languages",
+    response_model=LanguagesResponse,
+    summary="List supported languages (any two different ones can be paired)",
+)
+def list_languages():
+    return LanguagesResponse(
+        languages=[Language(code=code, name=name) for code, name in SUPPORTED_LANGUAGES.items()]
+    )
 
 
 @router.post(

@@ -33,3 +33,7 @@ def set_cached_translation(text: str, source_lang: str, target_lang: str, transl
 
 def get_cache_size() -> int:
     return len(_cache)
+
+
+def clear_cache() -> None:
+    _cache.clear()

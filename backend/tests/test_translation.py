@@ -1,6 +1,10 @@
 ﻿from unittest.mock import patch
+
 from fastapi.testclient import TestClient
+
 from app.main import app
+from app.services import translator
+from app.services.languages import get_translation_route
 
 client = TestClient(app)
 
@@ -31,17 +35,17 @@ def test_text_exceeding_max_length_rejected():
         "target_language": "fr",
     })
     assert response.status_code == 422
+    # FastAPI validation errors return "detail" as a list of objects.
+    assert isinstance(response.json()["detail"], list)
 
 
 def test_same_source_and_target_language_rejected():
-    with patch("app.services.translator.translate_text") as mock_translate:
-        response = client.post("/api/translate", json={
-            "text": "Hello",
-            "source_language": "en",
-            "target_language": "en",
-        })
-        # Service-level check hoga (not Pydantic), isliye actual call hoga
-        assert response.status_code in (400, 422)
+    response = client.post("/api/translate", json={
+        "text": "Hello",
+        "source_language": "en",
+        "target_language": "en",
+    })
+    assert response.status_code == 400
 
 
 def test_unsupported_language_pair_rejected():
@@ -49,6 +53,16 @@ def test_unsupported_language_pair_rejected():
         "text": "Hello",
         "source_language": "en",
         "target_language": "zz",
+    })
+    assert response.status_code == 400
+
+
+def test_language_removed_from_ui_is_rejected():
+    # Japanese used to be offered by the UI but never had a model.
+    response = client.post("/api/translate", json={
+        "text": "Hello",
+        "source_language": "en",
+        "target_language": "ja",
     })
     assert response.status_code == 400
 
@@ -71,3 +85,53 @@ def test_valid_translation_request_mocked(mock_translate):
     assert data["translated_text"] == "Bonjour"
     assert data["source_language"] == "en"
     assert data["target_language"] == "fr"
+
+
+def test_languages_endpoint_lists_supported_languages():
+    response = client.get("/api/languages")
+    assert response.status_code == 200
+    codes = [lang["code"] for lang in response.json()["languages"]]
+    assert codes == ["en", "fr", "de", "es", "hi"]
+
+
+def test_route_is_direct_when_english_is_involved():
+    assert get_translation_route("en", "hi") == ["en-hi"]
+    assert get_translation_route("fr", "en") == ["fr-en"]
+
+
+def test_route_pivots_through_english_otherwise():
+    assert get_translation_route("hi", "fr") == ["hi-en", "en-fr"]
+
+
+def test_every_pair_of_supported_languages_translates(monkeypatch):
+    monkeypatch.setattr(translator, "_run_model", lambda pair, text: f"{text}>{pair}")
+    codes = [lang["code"] for lang in client.get("/api/languages").json()["languages"]]
+    for src in codes:
+        for tgt in codes:
+            if src == tgt:
+                continue
+            response = client.post("/api/translate", json={
+                "text": "x", "source_language": src, "target_language": tgt,
+            })
+            assert response.status_code == 200, (src, tgt, response.text)
+
+
+def test_pivot_translation_chains_both_models(monkeypatch):
+    calls = []
+
+    def fake_run_model(pair_key, text):
+        calls.append((pair_key, text))
+        return {"hi-en": "Hello", "en-fr": "Bonjour"}[pair_key]
+
+    monkeypatch.setattr(translator, "_run_model", fake_run_model)
+
+    response = client.post("/api/translate", json={
+        "text": "नमस्ते",
+        "source_language": "hi",
+        "target_language": "fr",
+    })
+
+    assert response.status_code == 200
+    assert response.json()["translated_text"] == "Bonjour"
+    # The English output of the first model is the input of the second.
+    assert calls == [("hi-en", "नमस्ते"), ("en-fr", "Hello")]

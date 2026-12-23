@@ -1,9 +1,10 @@
-﻿FROM python:3.10-slim
+﻿FROM python:3.12-slim
 
 WORKDIR /app
 
+# requirements.txt points pip at the CPU-only PyTorch index itself.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 

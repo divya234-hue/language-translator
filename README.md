@@ -88,11 +88,15 @@ PyTorch (CPU/GPU inference)
 
 cd backend
 
-python -m venv venv
+Requires Python 3.10-3.12 (torch 2.4.1 has no wheels for newer versions).
+
+py -3.12 -m venv venv
 
 venv\\Scripts\\Activate.ps1
 
 pip install -r requirements.txt
+
+(requirements.txt pulls CPU-only PyTorch from https://download.pytorch.org/whl/cpu. For tests, install requirements-dev.txt instead.)
 
 
 
@@ -140,13 +144,15 @@ Returns service status.
 
 \## Supported Languages
 
-English to/from French, German, Spanish, Hindi
+English, French, German, Spanish, Hindi. Any pair works: pairs without English (e.g. Hindi to French) are translated through English (hi -> en -> fr). The list is served by GET /api/languages.
 
 
 
 \## Testing
 
 cd backend
+
+pip install -r requirements-dev.txt
 
 pytest tests/ -v
 

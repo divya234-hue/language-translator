@@ -18,3 +18,12 @@ class TranslationResponse(BaseModel):
     translated_text: str
     source_language: str
     target_language: str
+
+
+class Language(BaseModel):
+    code: str
+    name: str
+
+
+class LanguagesResponse(BaseModel):
+    languages: list[Language]

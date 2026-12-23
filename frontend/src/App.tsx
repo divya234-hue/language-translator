@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from "react";
+import { useState } from "react";
 import LanguageSelector from "./components/LanguageSelector";
 import TranslationBox from "./components/TranslationBox";
 import TranslateButton from "./components/TranslateButton";
@@ -6,6 +6,9 @@ import TranslationHistory from "./components/TranslationHistory";
 import { translateText } from "./services/translationApi";
 import { getHistory, addToHistory, clearHistory } from "./services/historyStorage";
 import type { TranslationHistoryItem } from "./types/history";
+import { useLanguages } from "./hooks/useLanguages";
+import { MAX_TEXT_LENGTH } from "./constants/limits";
+import { countCharacters } from "./utils/text";
 
 function App() {
   const [sourceLang, setSourceLang] = useState("en");
@@ -15,11 +18,18 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
-  const [history, setHistory] = useState<TranslationHistoryItem[]>([]);
+  // Lazy initialiser: read localStorage once on mount, without an effect
+  // that would render once with [] and then again with the stored history.
+  const [history, setHistory] = useState<TranslationHistoryItem[]>(() => getHistory());
+  const {
+    languages,
+    loading: languagesLoading,
+    error: languagesError,
+    retry: retryLanguages,
+  } = useLanguages();
 
-  useEffect(() => {
-    setHistory(getHistory());
-  }, []);
+  const languagesReady = languages.length > 0;
+  const overLimit = countCharacters(inputText) > MAX_TEXT_LENGTH;
 
   const handleTranslate = async () => {
     setError("");
@@ -27,6 +37,11 @@ function App() {
 
     if (!inputText.trim()) {
       setError("Please enter some text to translate.");
+      return;
+    }
+
+    if (overLimit) {
+      setError(`Text is too long. The limit is ${MAX_TEXT_LENGTH} characters.`);
       return;
     }
 
@@ -93,16 +108,50 @@ function App() {
           🌐 AI Language Translator
         </h1>
 
+        {languagesLoading && (
+          <p className="text-sm text-gray-500 text-center" role="status">
+            Loading languages…
+          </p>
+        )}
+
+        {languagesError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+          >
+            <span>Could not load languages: {languagesError}</span>
+            <button
+              onClick={retryLanguages}
+              className="shrink-0 border border-red-300 hover:bg-red-100 rounded-md px-3 py-1 font-medium"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         <div className="flex items-center gap-3">
-          <LanguageSelector label="Source Language" value={sourceLang} onChange={setSourceLang} />
+          <LanguageSelector
+            label="Source Language"
+            value={sourceLang}
+            onChange={setSourceLang}
+            languages={languages}
+            disabled={!languagesReady}
+          />
           <button
             onClick={handleSwap}
+            disabled={!languagesReady}
             title="Swap languages"
-            className="mt-6 bg-gray-200 hover:bg-gray-300 rounded-full p-2 transition-colors"
+            className="mt-6 bg-gray-200 hover:bg-gray-300 disabled:opacity-50 rounded-full p-2 transition-colors"
           >
             ⇄
           </button>
-          <LanguageSelector label="Target Language" value={targetLang} onChange={setTargetLang} />
+          <LanguageSelector
+            label="Target Language"
+            value={targetLang}
+            onChange={setTargetLang}
+            languages={languages}
+            disabled={!languagesReady}
+          />
         </div>
 
         <TranslationBox
@@ -110,7 +159,7 @@ function App() {
           value={inputText}
           onChange={setInputText}
           placeholder="Type or paste text here..."
-          charCount
+          maxLength={MAX_TEXT_LENGTH}
         />
 
         {error && (
@@ -120,7 +169,11 @@ function App() {
         )}
 
         <div className="flex justify-center gap-3">
-          <TranslateButton onClick={handleTranslate} loading={loading} />
+          <TranslateButton
+            onClick={handleTranslate}
+            loading={loading}
+            disabled={!languagesReady || overLimit}
+          />
           <button
             onClick={handleClear}
             className="border border-gray-300 hover:bg-gray-50 text-gray-700 font-medium px-6 py-2 rounded-lg transition-colors"
