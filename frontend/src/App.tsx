@@ -141,6 +141,7 @@ function App() {
             onClick={handleSwap}
             disabled={!languagesReady}
             title="Swap languages"
+            aria-label="Swap source and target languages"
             className="mt-6 bg-gray-200 hover:bg-gray-300 disabled:opacity-50 rounded-full p-2 transition-colors"
           >
             ⇄

@@ -1,184 +1,282 @@
-\# Language Translation AI
+# AI Language Translator
 
+[![CI](https://github.com/divya234-hue/language-translator/actions/workflows/ci.yml/badge.svg)](https://github.com/divya234-hue/language-translator/actions/workflows/ci.yml)
 
+A full-stack translation web app. A FastAPI backend runs Helsinki-NLP MarianMT models locally with Hugging Face Transformers and PyTorch, so there is no third-party translation API and no API key. A React + TypeScript frontend calls it over REST.
 
-\## Overview
+> **Screenshot:** _placeholder — add `docs/screenshot.png` and replace this line with `![Screenshot](docs/screenshot.png)`._
+>
+> **Live demo:** _placeholder — no public deployment yet._
 
+## Features
 
+- Translation between English, French, German, Spanish and Hindi. Any two different languages can be paired. Pairs without English (for example Hindi → French) are translated through English (hi → en → fr).
+- The backend is the single source of truth for languages and the text limit (`GET /api/languages`). The UI loads both from it and shows loading and error states.
+- Long text is split into sentences and translated in batches. Paragraph breaks are kept and nothing is truncated. `।` and `॥` end Hindi sentences. Common abbreviations (Dr., Mr., Mrs., Ms., Prof., e.g., i.e.) and decimals such as 3.5 do not.
+- Model loading and inference run in a worker thread, so a translation never blocks other requests such as `/health`. Each model loads only once, even under simultaneous first requests.
+- Thread-safe in-memory LRU + TTL translation cache behind a small interface.
+- Per-client rate limit on `POST /api/translate` (429 with `Retry-After`).
+- JSON logs with request ID, language pair, latency and cache hit/miss. The user's text is never logged.
+- `/health` (liveness) and `/ready` (readiness) endpoints.
+- UI: language swap, copy to clipboard, text-to-speech playback, character counter, and a translation history kept in `localStorage`.
+- Docker images for both services and a `docker-compose.yml` that starts them together.
 
-An AI-powered language translation web application that translates text between multiple languages using locally-hosted Hugging Face Transformer models (MarianMT). Unlike simple API-wrapper translators, this project runs actual neural machine translation models on the backend — giving full control over inference, caching, and performance, with no dependency on third-party translation APIs or API keys.
+## Architecture
 
+```mermaid
+flowchart LR
+    U[Browser] -->|static files| N[nginx<br/>frontend container]
+    U -->|REST: fetch| R
 
+    subgraph B[FastAPI backend]
+        direction TB
+        M[Middleware<br/>CORS, request ID, JSON logs] --> R[Routes<br/>/api/languages, /api/translate,<br/>/health, /ready]
+        R -->|rate limit| T[Translator service]
+        T --> S[Sentence splitter]
+        T --> C[(LRU + TTL cache)]
+        T -->|worker thread| H[Transformers MarianMT<br/>PyTorch CPU / CUDA]
+    end
 
-\## Features
+    H --> HF[(Hugging Face model cache<br/>downloaded on first use)]
+```
 
+| Layer | Location | Responsibility |
+|---|---|---|
+| Routes | `backend/app/routes/` | HTTP endpoints, rate limiting, mapping domain errors to status codes |
+| Models | `backend/app/models/` | Pydantic request and response schemas, text validation |
+| Services | `backend/app/services/` | Languages and routes, sentence splitting, cache, model loading and inference |
+| Exceptions | `backend/app/exceptions.py` | Domain errors raised by services. Services never import `HTTPException` |
+| Frontend | `frontend/src/` | React components, `useLanguages` hook, API client, history storage |
 
+## Tech stack
 
-\- Real-time neural machine translation using Hugging Face Transformers + PyTorch
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, Vitest, React Testing Library
+- **Backend:** Python 3.12, FastAPI, Pydantic, pydantic-settings, uvicorn
+- **Machine learning:** Hugging Face Transformers, PyTorch (CPU build by default), MarianMT models from Helsinki-NLP
+- **Tooling:** pytest, pytest-cov, ruff, ESLint, uv (lock files), pip-audit, npm audit, GitHub Actions, Docker, nginx
 
-\- Support for multiple language pairs (English ↔ French, German, Spanish, Hindi)
+## Local setup (Windows PowerShell)
 
-\- In-memory translation caching to avoid redundant model inference
+### Backend
 
-\- Automatic CPU/GPU device detection
+Requires Python 3.12. The lock files are generated for 3.12, which matches the Docker image.
 
-\- Translation history stored client-side (localStorage)
-
-\- Clean, responsive React + TypeScript UI
-
-\- Language swap, copy-to-clipboard, and text-to-speech playback
-
-\- Input validation (empty text, max length, unsupported/duplicate language pairs)
-
-\- Structured logging with latency tracking
-
-\- Automated backend tests with pytest (model-mocked, no downloads required)
-
-\- Dockerized backend for portable deployment
-
-
-
-\## Architecture
-
-React (TypeScript, Vite)
-
-down REST (fetch)
-
-FastAPI Backend
-
-down
-
-Translation Service Layer
-
-down
-
-Hugging Face Transformers (MarianMT)
-
-down
-
-PyTorch (CPU/GPU inference)
-
-
-
-
-
-
-
-\## Tech Stack
-
-
-
-\*\*Frontend:\*\* React, TypeScript, Vite, Tailwind CSS
-
-\*\*Backend:\*\* Python, FastAPI, Pydantic
-
-\*\*AI/ML:\*\* Hugging Face Transformers, PyTorch, MarianMT (Helsinki-NLP)
-
-\*\*Testing:\*\* pytest, unittest.mock
-
-\*\*Infrastructure:\*\* Docker
-
-
-
-\## Installation
-
-
-
-\### Backend
-
+```powershell
 cd backend
-
-Requires Python 3.12 (the lock files are generated for 3.12, matching the Docker image).
-
 py -3.12 -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements-dev.txt     # or requirements.txt for runtime only
+uvicorn app.main:app --reload --port 8000
+```
 
-venv\\Scripts\\Activate.ps1
+- `requirements.txt` and `requirements-dev.txt` are hash-pinned lock files. They pull CPU-only PyTorch from `https://download.pytorch.org/whl/cpu`.
+- The first request for each language pair downloads its model from Hugging Face (a few hundred MB each) into `%USERPROFILE%\.cache\huggingface`.
+- API docs: Swagger UI at http://localhost:8000/docs, ReDoc at http://localhost:8000/redoc.
 
-pip install -r requirements.txt
+### Frontend
 
-(requirements.txt is a hash-pinned lock file; it pulls CPU-only PyTorch from https://download.pytorch.org/whl/cpu. For tests, install requirements-dev.txt instead.)
-
-Optional: copy backend/.env.example to backend/.env and frontend/.env.example to frontend/.env to change settings.
-
-\## Updating dependencies
-
-Edit backend/pyproject.toml (the source of truth), then regenerate both lock files from backend/:
-
-pip install uv
-
-.\scripts\lock-deps.ps1
-
-
-
-\### Frontend
-
+```powershell
 cd frontend
-
 npm install
+npm run dev        # http://localhost:5173
+```
 
+### Configuration files
 
+Optional: copy `backend\.env.example` to `backend\.env` and `frontend\.env.example` to `frontend\.env` to change settings (see [Configuration](#configuration)).
 
-\## Running Locally
+## Docker
 
+Docker Desktop with Compose v2 is required. From the repository root:
 
+```powershell
+docker compose up --build -d
+docker compose ps
+```
 
-\*\*Backend:\*\* uvicorn app.main:app --reload --port 8000 (runs at localhost:8000)
+- **Frontend:** http://localhost:8080
+- **Backend:** http://localhost:8000
 
-\*\*Frontend:\*\* npm run dev (runs at localhost:5173)
+If those host ports are taken, choose others. The CORS origin and the frontend's API URL follow automatically:
 
+```powershell
+$env:BACKEND_PORT = "8081"; $env:FRONTEND_PORT = "8090"
+docker compose up --build -d
+```
 
+### Images
 
-\## API Documentation
+- **Backend:**
+  - Built on `python:3.12-slim`, installing the hash-pinned `requirements.txt`.
+  - Runs as a non-root user (`app`, uid 10001).
+  - Its healthcheck calls `/ready`.
+- **Frontend:**
+  - A multi-stage build: Node builds the Vite bundle, then `nginx-unprivileged` serves it on port 8080 as a non-root user.
+  - `VITE_API_URL` is a build argument, because Vite inlines it at build time.
 
+Both containers run with a read-only root filesystem, all Linux capabilities dropped and `no-new-privileges`. The frontend starts only after the backend is healthy.
 
+### Model cache volume
 
-Swagger UI: http://localhost:8000/docs
+- **Where models go:** they download into the named volume `hf-cache`, mounted at `/data/huggingface` (`HF_HOME`). The volume is owned by the non-root user, so it is writable even though the rest of the filesystem is read-only.
+- **Restarts:** the volume survives `docker compose down`, `up` and rebuilds, so models are downloaded only once.
+- **Running offline:** to start without network access once the models you need are cached, run `$env:HF_HUB_OFFLINE = "1"; docker compose up -d`.
+- **Clearing the cache:** to delete the downloaded models, run `docker compose down -v`.
 
-ReDoc: http://localhost:8000/redoc
+### Stopping
 
+```powershell
+docker compose down
+```
 
+## API
 
-\### POST /api/translate
+All responses are JSON.
 
-Request: {"text": "Hello", "source\_language": "en", "target\_language": "fr"}
+- **Request ID:** every response carries an `X-Request-ID` header. A client may send its own `X-Request-ID`, and the server reuses it if it is well-formed; otherwise the server generates one. The same ID appears in the server's logs.
+- **Error format:** errors return `{"detail": ...}`. `detail` is a string, except on 422, where it is a list of `{loc, msg, type}` objects.
 
-Response: {"translated\_text": "Bonjour", "source\_language": "en", "target\_language": "fr"}
+### `GET /api/languages`
 
+```json
+{
+  "languages": [
+    {"code": "en", "name": "English"},
+    {"code": "fr", "name": "French"},
+    {"code": "de", "name": "German"},
+    {"code": "es", "name": "Spanish"},
+    {"code": "hi", "name": "Hindi"}
+  ],
+  "max_text_length": 1000
+}
+```
 
+### `POST /api/translate`
 
-\### GET /health
+Request:
 
-Returns service status.
+```json
+{"text": "Hello, how are you?", "source_language": "en", "target_language": "fr"}
+```
 
+Response `200`:
 
+```json
+{"translated_text": "Bonjour, comment allez-vous ?", "source_language": "en", "target_language": "fr"}
+```
 
-\## Supported Languages
+| Status | When |
+|---|---|
+| 400 | Unsupported language, or source and target are the same |
+| 422 | Invalid body: empty text, or text longer than `MAX_TEXT_LENGTH` |
+| 429 | Rate limit exceeded. The `Retry-After` header gives the seconds to wait |
+| 500 | Inference failed |
+| 503 | A model could not be loaded, or the runtime is incompatible |
 
-English, French, German, Spanish, Hindi. Any pair works: pairs without English (e.g. Hindi to French) are translated through English (hi -> en -> fr). The list is served by GET /api/languages.
+Error responses contain a generic message only. Exception types and tracebacks go to the server log, never to the client.
 
+### `GET /health`
 
+Liveness. Returns `200 {"status": "ok", ...}` whenever the process is serving HTTP. It checks nothing else.
 
-\## Testing
+### `GET /ready`
 
+Readiness: whether this instance may receive translation traffic.
+
+- **When it returns 200:** startup has finished, the runtime checks have passed (torch ≥ 2.6, and the configured device exists) and the app is not shutting down. The response is `{"status": "ready", "device": "cpu", "loaded_models": [...]}`.
+- **What it does not mean:** models load lazily on the first request for each pair, so "ready" does not mean any model is in memory. `loaded_models` shows which ones are.
+- **When it returns 503:** the response is `{"status": "not_ready", "reasons": [...]}`.
+
+## Configuration
+
+### Backend settings
+
+The backend reads these environment variables, or `backend\.env`, through pydantic-settings. `backend\.env.example` lists exactly these keys, and a test fails if the two disagree.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated browser origins allowed to call the API |
+| `MODEL_DEVICE` | `auto` | `auto` (CUDA if available, else CPU), `cpu` or `cuda` |
+| `MAX_TEXT_LENGTH` | `1000` | Maximum characters per request. The frontend reads it from `/api/languages` |
+| `CACHE_MAX_ENTRIES` | `500` | Translation cache size (`0` disables the cache) |
+| `CACHE_TTL_SECONDS` | `3600` | Lifetime of a cache entry |
+| `RATE_LIMIT_ENABLED` | `true` | Turn the rate limit on or off |
+| `RATE_LIMIT_REQUESTS` | `30` | Requests allowed per client per window |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Length of the sliding window |
+
+### Frontend settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VITE_API_URL` | `http://localhost:8000` | Backend base URL. Read at build time, so rebuild after changing it |
+
+### Docker Compose settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BACKEND_PORT` | `8000` | Host port for the backend |
+| `FRONTEND_PORT` | `8080` | Host port for the frontend |
+| `CORS_ORIGINS` | `http://localhost:${FRONTEND_PORT}` | Passed to the backend |
+| `HF_HUB_OFFLINE` | `0` | `1` = load models from the volume only, never download |
+
+## Testing
+
+### Backend
+
+```powershell
 cd backend
+.\venv\Scripts\Activate.ps1
+ruff check .
+ruff format --check .
+pytest --cov --cov-report=term-missing
+```
 
-pip install -r requirements-dev.txt
+- **Mocked model:** the test suite mocks the tokenizer and model and blocks downloads, so it needs no network and no model files.
+- **Coverage:** must stay at or above 95% (`fail_under` in `pyproject.toml`).
 
-pytest tests/ -v
+Opt-in real-model tests (they download en-fr and hi-en):
 
+```powershell
+$env:RUN_SLOW_TESTS = "1"; pytest -m slow -s; Remove-Item Env:RUN_SLOW_TESTS
+```
 
+### Frontend
 
-\## Docker
+```powershell
+cd frontend
+npm run lint
+npm test
+npm run build
+```
 
-docker build -t translator-backend .
+### Continuous integration
 
-docker run -p 8000:8000 translator-backend
+`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. It has three jobs:
 
+- **Backend:** checks that the Python version matches the Dockerfile, installs from the lock file, then runs ruff (lint and format check) and pytest with coverage.
+- **Frontend:** `npm ci`, ESLint, Vitest and the production build.
+- **Dependency audit:** `pip-audit` and `npm audit`. This job is non-blocking, so a newly published advisory does not block unrelated merges.
 
+No job downloads a model.
 
-\## Resume Description
+## Updating dependencies
 
-Built a full-stack AI translation platform (React/TypeScript + FastAPI) that performs neural machine translation locally using Hugging Face Transformer models (MarianMT) and PyTorch, replacing a third-party API dependency. Implemented in-memory caching, structured logging with latency tracking, automatic CPU/GPU device selection, input validation, a mocked pytest suite, and Docker containerization for deployment.
+`backend/pyproject.toml` is the source of truth. After editing it, regenerate both lock files from `backend/`:
 
+```powershell
+pip install uv
+.\scripts\lock-deps.ps1
+```
 
+## Limitations
 
+- **Slow first request per pair:** models load lazily, so the first request for each pair downloads and loads its model. A pivoted pair needs two models.
+- **Per-process state:** the cache and the rate limiter live in memory. With several workers or replicas, each has its own cache, and a client effectively gets the limit once per process. A shared store such as Redis would be needed. The cache sits behind an interface for this, but Redis is not implemented.
+- **Rate limit behind a proxy:** the limit keys on the client IP. Behind a reverse proxy, uvicorn must trust the proxy (`FORWARDED_ALLOW_IPS`) for the real client IP to be used.
+- **Pivot quality:** pivoting through English can lose nuance compared with a direct model.
+- **Sentence splitting:** the splitter is rule-based. Abbreviations outside its short list can still end a sentence early.
+- **CPU by default:** the lock file and Docker image install CPU-only PyTorch, and one inference runs at a time per process. GPU use needs a CUDA build of torch.
+- **Pinned model revisions:** each model is pinned to a Hugging Face commit that provides `safetensors` weights. The original `.bin` files are legacy pickles that current torch refuses to load. Changing a model means updating its revision in `app/services/languages.py`.
+- **Python 3.12 only:** the lock files support only Python 3.12.
+- **No quality numbers yet:** no translation quality benchmarks have been measured for this project yet.

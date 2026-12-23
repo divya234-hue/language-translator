@@ -1,0 +1,54 @@
+# Starts the backend API and the frontend.
+#   docker compose up --build
+# Host ports (defaults 8000 and 8080) can be changed, e.g.:
+#   $env:BACKEND_PORT=8081; $env:FRONTEND_PORT=8080; docker compose up --build
+name: language-translator
+
+services:
+  backend:
+    build: ./backend
+    image: language-translator-backend
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    env_file:
+      - path: ./backend/.env   # optional; see backend/.env.example
+        required: false
+    environment:
+      # The browser loads the UI from the frontend port, so that origin must
+      # be allowed. Set CORS_ORIGINS to override.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${FRONTEND_PORT:-8080}}
+      # Set HF_HUB_OFFLINE=1 to use only models already in the cache volume.
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    volumes:
+      - hf-cache:/data/huggingface
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:${BACKEND_PORT:-8000}
+    image: language-translator-frontend
+    ports:
+      - "${FRONTEND_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  hf-cache:

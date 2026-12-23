@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { Language } from "../types/translation";
 
 interface LanguageSelectorProps {
@@ -9,10 +10,14 @@ interface LanguageSelectorProps {
 }
 
 function LanguageSelector({ value, onChange, label, languages, disabled = false }: LanguageSelectorProps) {
+  const id = useId(); // unique per instance, so two selectors never clash
   return (
     <div className="flex flex-col gap-1 w-full">
-      <label className="text-sm font-medium text-gray-600">{label}</label>
+      <label htmlFor={id} className="text-sm font-medium text-gray-600">
+        {label}
+      </label>
       <select
+        id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { countCharacters } from "../utils/text";
 
 interface TranslationBoxProps {
@@ -17,13 +18,19 @@ function TranslationBox({
   readOnly = false,
   maxLength,
 }: TranslationBoxProps) {
+  const id = useId();
+  const counterId = `${id}-count`;
   const length = countCharacters(value);
   const overLimit = maxLength !== undefined && length > maxLength;
 
   return (
     <div className="flex flex-col gap-1 w-full">
-      <label className="text-sm font-medium text-gray-600">{label}</label>
+      <label htmlFor={id} className="text-sm font-medium text-gray-600">
+        {label}
+      </label>
       <textarea
+        id={id}
+        aria-describedby={maxLength !== undefined ? counterId : undefined}
         value={value}
         onChange={(e) => onChange?.(e.target.value)}
         placeholder={placeholder}
@@ -36,6 +43,7 @@ function TranslationBox({
       />
       {maxLength !== undefined && (
         <span
+          id={counterId}
           aria-live="polite"
           className={`text-xs self-end ${overLimit ? "text-red-600 font-medium" : "text-gray-400"}`}
         >

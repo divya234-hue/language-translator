@@ -34,10 +34,16 @@ function mockApi({
 const translateCalls = (fetchMock: ReturnType<typeof mockApi>) =>
   fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/translate"));
 
+// Controls are found by their visible labels, which also proves each
+// <label> is linked to its input (htmlFor/id).
 function getControls() {
-  const [source, target] = screen.getAllByRole("combobox") as HTMLSelectElement[];
-  const [input, output] = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
-  return { source, target, input, output, translateButton: screen.getByRole("button", { name: "Translate" }) };
+  return {
+    source: screen.getByLabelText("Source Language") as HTMLSelectElement,
+    target: screen.getByLabelText("Target Language") as HTMLSelectElement,
+    input: screen.getByLabelText("Enter your text") as HTMLTextAreaElement,
+    output: screen.getByLabelText("Translation") as HTMLTextAreaElement,
+    translateButton: screen.getByRole("button", { name: "Translate" }),
+  };
 }
 
 async function renderReady() {
@@ -161,7 +167,7 @@ describe("translation", () => {
     await translate(user, "Hello");
     await waitFor(() => expect(getControls().output).toHaveValue("Bonjour"));
 
-    await user.click(screen.getByTitle("Swap languages"));
+    await user.click(screen.getByRole("button", { name: "Swap source and target languages" }));
 
     const { source, target, input, output } = getControls();
     expect(source).toHaveValue("fr");
