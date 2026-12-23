@@ -18,7 +18,7 @@ from app.exceptions import (
     SameLanguageError,
 )
 from app.services.cache import get_cache, make_cache_key
-from app.services.languages import MODEL_NAMES, get_translation_route, is_supported
+from app.services.languages import MODEL_NAMES, MODEL_REVISIONS, get_translation_route, is_supported
 from app.services.text_splitter import chunk_by_token_limit, render, split_document
 
 logger = logging.getLogger("translator")
@@ -34,9 +34,10 @@ MAX_INPUT_TOKENS = 256
 MAX_OUTPUT_TOKENS = 512
 BATCH_SIZE = 8
 
-# transformers refuses torch.load() (used for .bin weights) below this
-# version because of CVE-2025-32434. Most opus-mt models ship only .bin.
-MIN_TORCH_FOR_BIN_WEIGHTS = (2, 6)
+# Minimum supported torch: older versions have an unsafe torch.load()
+# (CVE-2025-32434). Models are loaded from safetensors (see MODEL_REVISIONS),
+# but the floor keeps a vulnerable torch from being installed at all.
+MIN_TORCH_VERSION = (2, 6)
 
 _model_cache: dict[str, tuple[MarianMTModel, MarianTokenizer]] = {}
 _model_locks: dict[str, threading.Lock] = {}
@@ -54,17 +55,16 @@ def resolve_device() -> str:
     return requested
 
 
-def torch_can_load_bin_weights(version: str) -> bool:
-    return TorchVersion(version) >= MIN_TORCH_FOR_BIN_WEIGHTS
+def torch_is_supported(version: str) -> bool:
+    return TorchVersion(version) >= MIN_TORCH_VERSION
 
 
 def runtime_problems() -> list[str]:
     """Reasons this process cannot run the models (empty list = OK)."""
     problems = []
-    if not torch_can_load_bin_weights(torch.__version__):
+    if not torch_is_supported(torch.__version__):
         problems.append(
-            f"torch {torch.__version__} is too old: transformers needs torch >= 2.6 "
-            "to load the .bin weights the opus-mt models ship (CVE-2025-32434)."
+            f"torch {torch.__version__} is too old: torch >= 2.6 is required (CVE-2025-32434 in torch.load)."
         )
     if get_settings().model_device == "cuda" and not torch.cuda.is_available():
         problems.append("MODEL_DEVICE=cuda but no CUDA device is available.")
@@ -105,20 +105,24 @@ def _load_model(pair_key: str) -> tuple[MarianMTModel, MarianTokenizer]:
             return cached
 
         model_name = MODEL_NAMES[pair_key]
+        revision = MODEL_REVISIONS[pair_key]
         device = resolve_device()
         problems = runtime_problems()
         if problems:
             logger.error("runtime cannot load models", extra={"problems": problems})
             raise IncompatibleRuntimeError()
 
-        logger.info("loading model", extra={"model": model_name, "device": device})
+        logger.info("loading model", extra={"model": model_name, "revision": revision, "device": device})
         start = time.perf_counter()
         try:
-            tokenizer = MarianTokenizer.from_pretrained(model_name)
-            model = MarianMTModel.from_pretrained(model_name).to(device)
+            tokenizer = MarianTokenizer.from_pretrained(model_name, revision=revision)
+            # use_safetensors=True: never fall back to the pickle .bin file.
+            model = MarianMTModel.from_pretrained(model_name, revision=revision, use_safetensors=True).to(device)
             model.eval()
         except Exception as e:
-            logger.exception("model load failed", extra={"model": model_name})
+            # logger.exception adds exc_type and the full traceback (exc_info)
+            # to the JSON line. No user text is in scope here.
+            logger.exception("model load failed", extra={"model": model_name, "revision": revision})
             raise ModelUnavailableError() from e
 
         _model_cache[pair_key] = (model, tokenizer)

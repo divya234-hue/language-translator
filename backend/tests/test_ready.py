@@ -5,16 +5,16 @@ from app.main import app
 from app.services import translator
 
 
-def test_installed_torch_can_load_bin_weights():
-    # Guards the lock file: transformers refuses .bin weights on torch < 2.6.
-    assert translator.torch_can_load_bin_weights(torch.__version__)
+def test_installed_torch_is_supported():
+    # Guards the lock file: torch < 2.6 has an unsafe torch.load (CVE-2025-32434).
+    assert translator.torch_is_supported(torch.__version__)
 
 
 def test_torch_version_check():
-    assert not translator.torch_can_load_bin_weights("2.4.1+cpu")
-    assert not translator.torch_can_load_bin_weights("2.5.1")
-    assert translator.torch_can_load_bin_weights("2.6.0")
-    assert translator.torch_can_load_bin_weights("2.16.0+cpu")
+    assert not translator.torch_is_supported("2.4.1+cpu")
+    assert not translator.torch_is_supported("2.5.1")
+    assert translator.torch_is_supported("2.6.0")
+    assert translator.torch_is_supported("2.16.0+cpu")
 
 
 def test_not_ready_before_startup():

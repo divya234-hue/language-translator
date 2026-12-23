@@ -63,12 +63,12 @@ def test_model_is_loaded_once_under_concurrent_first_requests(monkeypatch):
     fake_model = MagicMock()
     fake_model.to.return_value = fake_model
 
-    def slow_model_load(name):
+    def slow_model_load(name, **kwargs):
         load_calls.append(name)
         time.sleep(0.2)  # widen the race window
         return fake_model
 
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name: MagicMock())
+    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name, **kwargs: MagicMock())
     monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", slow_model_load)
 
     workers = 8

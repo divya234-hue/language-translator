@@ -42,11 +42,11 @@ def test_status_mapping(exc, status):
 
 
 def test_model_load_failure_returns_503_without_internal_details(monkeypatch):
-    def broken_load(name):
+    def broken_load(name, **kwargs):
         raise OSError(f"cannot read {SECRET}")
 
     monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", broken_load)
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name: object())
+    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name, **kwargs: object())
 
     response = client.post("/api/translate", json=PAYLOAD)
 
@@ -101,11 +101,11 @@ def test_failed_model_load_is_retried_on_the_next_request(fake_models, monkeypat
     working_load = translator.MarianMTModel.from_pretrained
     attempts = []
 
-    def flaky_load(name):
+    def flaky_load(name, **kwargs):
         attempts.append(name)
         if len(attempts) == 1:
             raise OSError("network down")
-        return working_load(name)
+        return working_load(name, **kwargs)
 
     monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", flaky_load)
 

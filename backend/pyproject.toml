@@ -11,8 +11,8 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "anyio>=4.16,<5",
-    # torch>=2.6: transformers refuses torch.load() of .bin weights on older
-    # torch (CVE-2025-32434), and the opus-mt models ship .bin weights.
+    # torch>=2.6: older torch has an unsafe torch.load() (CVE-2025-32434).
+    # Models are loaded from safetensors (app/services/languages.py).
     "torch>=2.6",
     "transformers>=5.25,<6",
     "sentencepiece>=0.2.1",
@@ -47,6 +47,9 @@ select = ["E", "W", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: downloads and runs the real models; skipped unless RUN_SLOW_TESTS=1",
+]
 
 [tool.coverage.run]
 source = ["app"]
