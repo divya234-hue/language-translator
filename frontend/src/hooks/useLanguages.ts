@@ -4,6 +4,8 @@ import type { Language } from "../types/translation";
 
 interface UseLanguagesResult {
   languages: Language[];
+  /** Character limit from the backend (MAX_TEXT_LENGTH); null until loaded. */
+  maxTextLength: number | null;
   loading: boolean;
   error: string;
   retry: () => void;
@@ -11,6 +13,7 @@ interface UseLanguagesResult {
 
 export function useLanguages(): UseLanguagesResult {
   const [languages, setLanguages] = useState<Language[]>([]);
+  const [maxTextLength, setMaxTextLength] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -18,8 +21,11 @@ export function useLanguages(): UseLanguagesResult {
   useEffect(() => {
     let cancelled = false;
     fetchLanguages()
-      .then((langs) => {
-        if (!cancelled) setLanguages(langs);
+      .then((config) => {
+        if (!cancelled) {
+          setLanguages(config.languages);
+          setMaxTextLength(config.maxTextLength);
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -40,5 +46,5 @@ export function useLanguages(): UseLanguagesResult {
     setAttempt((n) => n + 1);
   }, []);
 
-  return { languages, loading, error, retry };
+  return { languages, maxTextLength, loading, error, retry };
 }

@@ -1,8 +1,9 @@
-﻿FROM python:3.12-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
-# requirements.txt points pip at the CPU-only PyTorch index itself.
+# requirements.txt is a hash-pinned lock file (generated from pyproject.toml).
+# It points pip at the CPU-only PyTorch index itself.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

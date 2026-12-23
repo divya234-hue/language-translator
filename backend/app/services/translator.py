@@ -1,34 +1,78 @@
-﻿import asyncio
+import asyncio
 import logging
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
 
 import anyio
 import anyio.to_thread
 import torch
-from fastapi import HTTPException
+from torch.torch_version import TorchVersion
 from transformers import MarianMTModel, MarianTokenizer
 
-from app.services.cache import get_cached_translation, set_cached_translation
+from app.config import get_settings
+from app.exceptions import (
+    IncompatibleRuntimeError,
+    InferenceError,
+    InvalidLanguagePairError,
+    ModelUnavailableError,
+    SameLanguageError,
+)
+from app.services.cache import get_cache, make_cache_key
 from app.services.languages import MODEL_NAMES, get_translation_route, is_supported
+from app.services.text_splitter import chunk_by_token_limit, render, split_document
 
 logger = logging.getLogger("translator")
-
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 # How many translations may run model code at the same time. Each generate()
 # call already uses several CPU threads, so running many in parallel only
 # adds memory pressure and contention.
 MAX_CONCURRENT_INFERENCES = 1
 
-_model_cache: Dict[str, Tuple[MarianMTModel, MarianTokenizer]] = {}
-_model_locks: Dict[str, threading.Lock] = {}
+# Marian models accept 512 tokens. Inputs are kept well below that so the
+# output (often longer than the input, e.g. en->hi) also fits in 512 tokens.
+MAX_INPUT_TOKENS = 256
+MAX_OUTPUT_TOKENS = 512
+BATCH_SIZE = 8
+
+# transformers refuses torch.load() (used for .bin weights) below this
+# version because of CVE-2025-32434. Most opus-mt models ship only .bin.
+MIN_TORCH_FOR_BIN_WEIGHTS = (2, 6)
+
+_model_cache: dict[str, tuple[MarianMTModel, MarianTokenizer]] = {}
+_model_locks: dict[str, threading.Lock] = {}
 _model_locks_guard = threading.Lock()
 
 # The limiter is bound to an event loop, so it is created lazily inside one.
-_limiter: Optional[anyio.CapacityLimiter] = None
-_limiter_loop: Optional[asyncio.AbstractEventLoop] = None
+_limiter: anyio.CapacityLimiter | None = None
+_limiter_loop: asyncio.AbstractEventLoop | None = None
+
+
+def resolve_device() -> str:
+    requested = get_settings().model_device
+    if requested == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return requested
+
+
+def torch_can_load_bin_weights(version: str) -> bool:
+    return TorchVersion(version) >= MIN_TORCH_FOR_BIN_WEIGHTS
+
+
+def runtime_problems() -> list[str]:
+    """Reasons this process cannot run the models (empty list = OK)."""
+    problems = []
+    if not torch_can_load_bin_weights(torch.__version__):
+        problems.append(
+            f"torch {torch.__version__} is too old: transformers needs torch >= 2.6 "
+            "to load the .bin weights the opus-mt models ship (CVE-2025-32434)."
+        )
+    if get_settings().model_device == "cuda" and not torch.cuda.is_available():
+        problems.append("MODEL_DEVICE=cuda but no CUDA device is available.")
+    return problems
+
+
+def loaded_models() -> list[str]:
+    return sorted(_model_cache)
 
 
 def _get_inference_limiter() -> anyio.CapacityLimiter:
@@ -45,7 +89,7 @@ def _get_model_lock(pair_key: str) -> threading.Lock:
         return _model_locks.setdefault(pair_key, threading.Lock())
 
 
-def _load_model(pair_key: str) -> Tuple[MarianMTModel, MarianTokenizer]:
+def _load_model(pair_key: str) -> tuple[MarianMTModel, MarianTokenizer]:
     """Load a model once, even if several threads ask for it at the same time.
 
     Blocking: must run in a worker thread, never on the event loop.
@@ -61,66 +105,135 @@ def _load_model(pair_key: str) -> Tuple[MarianMTModel, MarianTokenizer]:
             return cached
 
         model_name = MODEL_NAMES[pair_key]
-        logger.info(f"Loading model '{model_name}' on device '{DEVICE}' (first time only)...")
+        device = resolve_device()
+        problems = runtime_problems()
+        if problems:
+            logger.error("runtime cannot load models", extra={"problems": problems})
+            raise IncompatibleRuntimeError()
+
+        logger.info("loading model", extra={"model": model_name, "device": device})
+        start = time.perf_counter()
         try:
             tokenizer = MarianTokenizer.from_pretrained(model_name)
-            model = MarianMTModel.from_pretrained(model_name).to(DEVICE)
+            model = MarianMTModel.from_pretrained(model_name).to(device)
             model.eval()
         except Exception as e:
-            logger.error(f"Failed to load model '{model_name}': {e}")
-            raise HTTPException(status_code=500, detail=f"Could not load translation model for '{pair_key}'.")
+            logger.exception("model load failed", extra={"model": model_name})
+            raise ModelUnavailableError() from e
 
         _model_cache[pair_key] = (model, tokenizer)
-        logger.info(f"Model '{model_name}' loaded successfully.")
+        logger.info(
+            "model loaded",
+            extra={
+                "model": model_name,
+                "device": device,
+                "load_ms": round((time.perf_counter() - start) * 1000, 1),
+            },
+        )
         return model, tokenizer
 
 
-def _run_model(pair_key: str, text: str) -> str:
-    """Translate text with a single direct model. Blocking."""
+def _generate(model: MarianMTModel, tokenizer: MarianTokenizer, texts: list[str]) -> list[str]:
+    """One batched model call. No truncation: inputs were already chunked."""
+    inputs = tokenizer(texts, return_tensors="pt", padding=True).to(resolve_device())
+    with torch.inference_mode():
+        output_ids = model.generate(**inputs, max_length=MAX_OUTPUT_TOKENS)
+    return tokenizer.batch_decode(output_ids, skip_special_tokens=True)
+
+
+def _run_model(pair_key: str, sentences: list[str]) -> list[str]:
+    """Translate a list of sentences with one direct model. Blocking.
+
+    A sentence longer than MAX_INPUT_TOKENS is split into pieces, translated,
+    and the pieces are joined again, so output[i] is always the translation
+    of sentences[i].
+    """
     model, tokenizer = _load_model(pair_key)
+
+    def count_tokens(text: str) -> int:
+        return len(tokenizer(text)["input_ids"])
+
+    pieces: list[str] = []
+    owners: list[int] = []
+    for index, sentence in enumerate(sentences):
+        for piece in chunk_by_token_limit(sentence, count_tokens, MAX_INPUT_TOKENS):
+            pieces.append(piece)
+            owners.append(index)
+
+    outputs: list[str] = []
     try:
-        inputs = tokenizer([text], return_tensors="pt", padding=True, truncation=True).to(DEVICE)
-        with torch.inference_mode():
-            translated_tokens = model.generate(**inputs, max_length=512)
-        return tokenizer.decode(translated_tokens[0], skip_special_tokens=True)
+        for start in range(0, len(pieces), BATCH_SIZE):
+            outputs.extend(_generate(model, tokenizer, pieces[start : start + BATCH_SIZE]))
     except Exception as e:
-        logger.error(f"Inference failed for pair '{pair_key}': {e}")
-        raise HTTPException(status_code=500, detail="Translation failed during model inference.")
+        logger.exception("inference failed", extra={"pair": pair_key, "pieces": len(pieces)})
+        raise InferenceError() from e
+
+    if len(outputs) != len(pieces):
+        logger.error(
+            "model returned wrong number of outputs",
+            extra={"pair": pair_key, "expected": len(pieces), "got": len(outputs)},
+        )
+        raise InferenceError()
+
+    joined: list[list[str]] = [[] for _ in sentences]
+    # Lengths were checked above; strict=True turns any future mismatch into an error.
+    for owner, output in zip(owners, outputs, strict=True):
+        joined[owner].append(output.strip())
+    return [" ".join(parts) for parts in joined]
 
 
-def _translate_blocking(text: str, route: List[str]) -> str:
-    """Run every step of the route in order (one step, or two when pivoting)."""
+def _translate_blocking(text: str, route: list[str]) -> tuple[str, int]:
+    """Split, run every model of the route (one, or two when pivoting), rebuild."""
+    segments = split_document(text)
+    sentences = [s.text for s in segments if s.translate]
     for pair_key in route:
-        text = _run_model(pair_key, text)
-    return text
+        sentences = _run_model(pair_key, sentences)
+    return render(segments, sentences), len(sentences)
 
 
 async def translate_text(text: str, source_lang: str, target_lang: str) -> str:
     if source_lang == target_lang:
-        raise HTTPException(status_code=400, detail="Source and target languages cannot be the same.")
-
+        raise SameLanguageError()
     if not (is_supported(source_lang) and is_supported(target_lang)):
-        raise HTTPException(status_code=400, detail=f"Unsupported language pair: '{source_lang}' to '{target_lang}'.")
+        raise InvalidLanguagePairError(f"Unsupported language pair: '{source_lang}' to '{target_lang}'.")
 
     pair_key = f"{source_lang}-{target_lang}"
     route = get_translation_route(source_lang, target_lang)
+    cache = get_cache()
+    cache_key = make_cache_key(text, source_lang, target_lang)
+    start = time.perf_counter()
 
-    cached = get_cached_translation(text, source_lang, target_lang)
+    cached = cache.get(cache_key)
     if cached is not None:
-        logger.info(f"Cache HIT for pair '{pair_key}'")
+        logger.info(
+            "translation completed",
+            extra={
+                "pair": pair_key,
+                "cache": "hit",
+                "chars": len(text),
+                "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+            },
+        )
         return cached
-
-    logger.info(f"Cache MISS for pair '{pair_key}' - running inference via {' -> '.join(route)}")
 
     # Model loading and generate() are blocking CPU work. Running them in a
     # worker thread keeps the event loop free for other requests (e.g. /health),
     # and the limiter caps how many run at once.
-    start = time.perf_counter()
-    translated_text = await anyio.to_thread.run_sync(
+    translated, sentence_count = await anyio.to_thread.run_sync(
         _translate_blocking, text, route, limiter=_get_inference_limiter()
     )
-    latency = time.perf_counter() - start
-    logger.info(f"Translated '{pair_key}' in {latency:.3f}s on {DEVICE}")
+    cache.set(cache_key, translated)
 
-    set_cached_translation(text, source_lang, target_lang, translated_text)
-    return translated_text
+    logger.info(
+        "translation completed",
+        extra={
+            "pair": pair_key,
+            "route": route,
+            "cache": "miss",
+            "chars": len(text),
+            "sentences": sentence_count,
+            "device": resolve_device(),
+            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+        },
+    )
+    return translated

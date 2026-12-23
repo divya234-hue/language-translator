@@ -3,11 +3,10 @@
 Only English-centric MarianMT models are used (en<->xx). Any other pair is
 translated by pivoting through English, e.g. hi -> en -> fr.
 """
-from typing import Dict, List
 
 PIVOT_LANGUAGE = "en"
 
-SUPPORTED_LANGUAGES: Dict[str, str] = {
+SUPPORTED_LANGUAGES: dict[str, str] = {
     "en": "English",
     "fr": "French",
     "de": "German",
@@ -16,7 +15,7 @@ SUPPORTED_LANGUAGES: Dict[str, str] = {
 }
 
 # One model per direct pair: English to/from every other supported language.
-MODEL_NAMES: Dict[str, str] = {}
+MODEL_NAMES: dict[str, str] = {}
 for _code in SUPPORTED_LANGUAGES:
     if _code != PIVOT_LANGUAGE:
         MODEL_NAMES[f"{PIVOT_LANGUAGE}-{_code}"] = f"Helsinki-NLP/opus-mt-{PIVOT_LANGUAGE}-{_code}"
@@ -27,7 +26,7 @@ def is_supported(code: str) -> bool:
     return code in SUPPORTED_LANGUAGES
 
 
-def get_translation_route(source_lang: str, target_lang: str) -> List[str]:
+def get_translation_route(source_lang: str, target_lang: str) -> list[str]:
     """Return the ordered list of model pair keys needed for a translation.
 
     Assumes both languages are supported and different.

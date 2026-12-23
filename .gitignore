@@ -5,3 +5,9 @@ __pycache__/
 .env
 dist/
 .vite/
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+coverage/

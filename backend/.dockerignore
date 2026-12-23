@@ -1,6 +1,9 @@
-﻿venv/
+venv/
+.venv/
 __pycache__/
 *.pyc
 .env
 tests/
 .pytest_cache/
+scripts/
+requirements-dev.txt

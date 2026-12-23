@@ -1,4 +1,5 @@
 """Proves that inference does not block the event loop and that models load once."""
+
 import asyncio
 import threading
 import time
@@ -19,18 +20,25 @@ async def test_health_responds_while_translation_is_running(monkeypatch):
     started = threading.Event()
     release = threading.Event()
 
-    def slow_run_model(pair_key, text):
+    def slow_run_model(pair_key, sentences):
         started.set()
         release.wait(timeout=10)  # simulates a long model.generate()
-        return "Bonjour"
+        return ["Bonjour"]
 
     monkeypatch.setattr(translator, "_run_model", slow_run_model)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        translate_task = asyncio.create_task(client.post("/api/translate", json={
-            "text": "Hello", "source_language": "en", "target_language": "fr",
-        }))
+        translate_task = asyncio.create_task(
+            client.post(
+                "/api/translate",
+                json={
+                    "text": "Hello",
+                    "source_language": "en",
+                    "target_language": "fr",
+                },
+            )
+        )
         try:
             await anyio.to_thread.run_sync(started.wait, 5)
             assert started.is_set(), "translation never started"
@@ -86,7 +94,7 @@ async def test_concurrent_inference_is_limited(monkeypatch):
     max_active = 0
     lock = threading.Lock()
 
-    def counting_run_model(pair_key, text):
+    def counting_run_model(pair_key, sentences):
         nonlocal active, max_active
         with lock:
             active += 1
@@ -94,13 +102,11 @@ async def test_concurrent_inference_is_limited(monkeypatch):
         time.sleep(0.1)
         with lock:
             active -= 1
-        return text.upper()
+        return [s.upper() for s in sentences]
 
     monkeypatch.setattr(translator, "_run_model", counting_run_model)
 
-    results = await asyncio.gather(*[
-        translator.translate_text(f"text {i}", "en", "fr") for i in range(6)
-    ])
+    results = await asyncio.gather(*[translator.translate_text(f"text {i}", "en", "fr") for i in range(6)])
 
     assert results == [f"TEXT {i}" for i in range(6)]
     assert max_active == 2

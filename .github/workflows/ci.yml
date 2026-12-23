@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege: the jobs only read the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch/PR cancels the run in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (ruff, pytest + coverage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Tests mock the models; these make any accidental download fail fast.
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Python version matches the Dockerfile
+        run: |
+          grep -q '^FROM python:3\.12-' Dockerfile || {
+            echo "::error file=backend/Dockerfile::Dockerfile Python version changed; update python-version in ci.yml"
+            exit 1
+          }
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # keep in sync with backend/Dockerfile
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install locked dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+
+      - name: Ruff format
+        run: ruff format --check .
+
+      - name: Pytest with coverage
+        # fail_under is set in pyproject.toml ([tool.coverage.report]).
+        run: pytest --cov --cov-report=term-missing
+
+  frontend:
+    name: Frontend (ESLint, Vitest, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  audit:
+    name: Dependency audit (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Reports known vulnerabilities without blocking merges: a new advisory
+    # can appear at any time, independent of the change being reviewed.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit
+        run: python -m pip install pip-audit==2.10.1
+
+      - name: pip-audit (lock file)
+        # --disable-pip reads the hashed lock directly: nothing is installed.
+        run: pip-audit -r backend/requirements.txt --disable-pip --progress-spinner off
+
+      - name: pip-audit (torch)
+        # "torch==X+cpu" only exists on the PyTorch index, so pip-audit skips it
+        # above. Audit the same release under its PyPI version instead.
+        run: |
+          version=$(grep -oP '^torch==\K[0-9.]+(?=\+cpu)' backend/requirements.txt)
+          echo "torch==${version}" > "$RUNNER_TEMP/torch.txt"
+          pip-audit -r "$RUNNER_TEMP/torch.txt" --disable-pip --no-deps --progress-spinner off
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit

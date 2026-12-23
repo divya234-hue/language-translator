@@ -1,4 +1,4 @@
-﻿from unittest.mock import patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -10,60 +10,78 @@ client = TestClient(app)
 
 
 def test_empty_text_rejected():
-    response = client.post("/api/translate", json={
-        "text": "",
-        "source_language": "en",
-        "target_language": "fr",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "",
+            "source_language": "en",
+            "target_language": "fr",
+        },
+    )
     assert response.status_code == 422
 
 
 def test_whitespace_only_text_rejected():
-    response = client.post("/api/translate", json={
-        "text": "   ",
-        "source_language": "en",
-        "target_language": "fr",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "   ",
+            "source_language": "en",
+            "target_language": "fr",
+        },
+    )
     assert response.status_code == 422
 
 
 def test_text_exceeding_max_length_rejected():
     long_text = "a" * 1001
-    response = client.post("/api/translate", json={
-        "text": long_text,
-        "source_language": "en",
-        "target_language": "fr",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": long_text,
+            "source_language": "en",
+            "target_language": "fr",
+        },
+    )
     assert response.status_code == 422
     # FastAPI validation errors return "detail" as a list of objects.
     assert isinstance(response.json()["detail"], list)
 
 
 def test_same_source_and_target_language_rejected():
-    response = client.post("/api/translate", json={
-        "text": "Hello",
-        "source_language": "en",
-        "target_language": "en",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "Hello",
+            "source_language": "en",
+            "target_language": "en",
+        },
+    )
     assert response.status_code == 400
 
 
 def test_unsupported_language_pair_rejected():
-    response = client.post("/api/translate", json={
-        "text": "Hello",
-        "source_language": "en",
-        "target_language": "zz",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "Hello",
+            "source_language": "en",
+            "target_language": "zz",
+        },
+    )
     assert response.status_code == 400
 
 
 def test_language_removed_from_ui_is_rejected():
     # Japanese used to be offered by the UI but never had a model.
-    response = client.post("/api/translate", json={
-        "text": "Hello",
-        "source_language": "en",
-        "target_language": "ja",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "Hello",
+            "source_language": "en",
+            "target_language": "ja",
+        },
+    )
     assert response.status_code == 400
 
 
@@ -74,11 +92,14 @@ def test_valid_translation_request_mocked(mock_translate):
 
     mock_translate.side_effect = fake_translate
 
-    response = client.post("/api/translate", json={
-        "text": "Hello",
-        "source_language": "en",
-        "target_language": "fr",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "Hello",
+            "source_language": "en",
+            "target_language": "fr",
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()
@@ -104,34 +125,57 @@ def test_route_pivots_through_english_otherwise():
 
 
 def test_every_pair_of_supported_languages_translates(monkeypatch):
-    monkeypatch.setattr(translator, "_run_model", lambda pair, text: f"{text}>{pair}")
+    monkeypatch.setattr(translator, "_run_model", lambda pair, sentences: [f"{s}>{pair}" for s in sentences])
     codes = [lang["code"] for lang in client.get("/api/languages").json()["languages"]]
     for src in codes:
         for tgt in codes:
             if src == tgt:
                 continue
-            response = client.post("/api/translate", json={
-                "text": "x", "source_language": src, "target_language": tgt,
-            })
+            response = client.post(
+                "/api/translate",
+                json={
+                    "text": "x",
+                    "source_language": src,
+                    "target_language": tgt,
+                },
+            )
             assert response.status_code == 200, (src, tgt, response.text)
 
 
 def test_pivot_translation_chains_both_models(monkeypatch):
     calls = []
 
-    def fake_run_model(pair_key, text):
-        calls.append((pair_key, text))
-        return {"hi-en": "Hello", "en-fr": "Bonjour"}[pair_key]
+    def fake_run_model(pair_key, sentences):
+        calls.append((pair_key, sentences))
+        return [{"hi-en": "Hello", "en-fr": "Bonjour"}[pair_key]]
 
     monkeypatch.setattr(translator, "_run_model", fake_run_model)
 
-    response = client.post("/api/translate", json={
-        "text": "नमस्ते",
-        "source_language": "hi",
-        "target_language": "fr",
-    })
+    response = client.post(
+        "/api/translate",
+        json={
+            "text": "नमस्ते",
+            "source_language": "hi",
+            "target_language": "fr",
+        },
+    )
 
     assert response.status_code == 200
     assert response.json()["translated_text"] == "Bonjour"
     # The English output of the first model is the input of the second.
-    assert calls == [("hi-en", "नमस्ते"), ("en-fr", "Hello")]
+    assert calls == [("hi-en", ["नमस्ते"]), ("en-fr", ["Hello"])]
+
+
+def test_success_path_reuses_loaded_model_across_requests(fake_models):
+    for text in ("Hello", "Good morning", "Thank you"):
+        response = client.post(
+            "/api/translate",
+            json={
+                "text": text,
+                "source_language": "en",
+                "target_language": "fr",
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["translated_text"] == f"[en-fr]{text}"
+    assert fake_models.loads == ["Helsinki-NLP/opus-mt-en-fr"]

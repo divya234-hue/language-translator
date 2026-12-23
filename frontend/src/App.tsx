@@ -7,7 +7,6 @@ import { translateText } from "./services/translationApi";
 import { getHistory, addToHistory, clearHistory } from "./services/historyStorage";
 import type { TranslationHistoryItem } from "./types/history";
 import { useLanguages } from "./hooks/useLanguages";
-import { MAX_TEXT_LENGTH } from "./constants/limits";
 import { countCharacters } from "./utils/text";
 
 function App() {
@@ -23,13 +22,14 @@ function App() {
   const [history, setHistory] = useState<TranslationHistoryItem[]>(() => getHistory());
   const {
     languages,
+    maxTextLength,
     loading: languagesLoading,
     error: languagesError,
     retry: retryLanguages,
   } = useLanguages();
 
   const languagesReady = languages.length > 0;
-  const overLimit = countCharacters(inputText) > MAX_TEXT_LENGTH;
+  const overLimit = maxTextLength !== null && countCharacters(inputText) > maxTextLength;
 
   const handleTranslate = async () => {
     setError("");
@@ -41,7 +41,7 @@ function App() {
     }
 
     if (overLimit) {
-      setError(`Text is too long. The limit is ${MAX_TEXT_LENGTH} characters.`);
+      setError(`Text is too long. The limit is ${maxTextLength} characters.`);
       return;
     }
 
@@ -159,7 +159,7 @@ function App() {
           value={inputText}
           onChange={setInputText}
           placeholder="Type or paste text here..."
-          maxLength={MAX_TEXT_LENGTH}
+          maxLength={maxTextLength ?? undefined}
         />
 
         {error && (

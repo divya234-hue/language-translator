@@ -88,7 +88,7 @@ PyTorch (CPU/GPU inference)
 
 cd backend
 
-Requires Python 3.10-3.12 (torch 2.4.1 has no wheels for newer versions).
+Requires Python 3.12 (the lock files are generated for 3.12, matching the Docker image).
 
 py -3.12 -m venv venv
 
@@ -96,7 +96,17 @@ venv\\Scripts\\Activate.ps1
 
 pip install -r requirements.txt
 
-(requirements.txt pulls CPU-only PyTorch from https://download.pytorch.org/whl/cpu. For tests, install requirements-dev.txt instead.)
+(requirements.txt is a hash-pinned lock file; it pulls CPU-only PyTorch from https://download.pytorch.org/whl/cpu. For tests, install requirements-dev.txt instead.)
+
+Optional: copy backend/.env.example to backend/.env and frontend/.env.example to frontend/.env to change settings.
+
+\## Updating dependencies
+
+Edit backend/pyproject.toml (the source of truth), then regenerate both lock files from backend/:
+
+pip install uv
+
+.\scripts\lock-deps.ps1
 
 
 

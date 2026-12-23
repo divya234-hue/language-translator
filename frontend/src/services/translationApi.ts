@@ -5,7 +5,8 @@ import type {
   TranslationResponse,
 } from "../types/translation";
 
-const API_BASE_URL = "http://localhost:8000";
+// Set at build time from VITE_API_URL (see frontend/.env.example).
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 
 interface ValidationErrorItem {
   msg?: unknown;
@@ -40,8 +41,25 @@ export function extractErrorMessage(body: unknown, status: number): string {
   return fallback;
 }
 
+export function rateLimitMessage(retryAfterHeader: string | null): string {
+  const seconds = Number(retryAfterHeader);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    const unit = seconds === 1 ? "second" : "seconds";
+    return `Too many requests. Please wait ${Math.ceil(seconds)} ${unit} and try again.`;
+  }
+  return "Too many requests. Please wait a moment and try again.";
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, init);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, init);
+  } catch {
+    throw new Error("Could not reach the translation server. Is it running?");
+  }
+  if (response.status === 429) {
+    throw new Error(rateLimitMessage(response.headers.get("Retry-After")));
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(extractErrorMessage(body, response.status));
@@ -49,9 +67,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export async function fetchLanguages(): Promise<Language[]> {
+export interface TranslatorConfig {
+  languages: Language[];
+  maxTextLength: number;
+}
+
+export async function fetchLanguages(): Promise<TranslatorConfig> {
   const data = await request<LanguagesResponse>("/api/languages");
-  return data.languages;
+  return { languages: data.languages, maxTextLength: data.max_text_length };
 }
 
 export async function translateText(

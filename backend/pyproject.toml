@@ -1,0 +1,59 @@
+# Source of truth for backend dependencies. requirements.txt and
+# requirements-dev.txt are generated lock files: do not edit them by hand.
+# Regenerate them with the commands in README.md ("Updating dependencies").
+[project]
+name = "language-translator-backend"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.168",
+    "uvicorn>=0.58",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "anyio>=4.16,<5",
+    # torch>=2.6: transformers refuses torch.load() of .bin weights on older
+    # torch (CVE-2025-32434), and the opus-mt models ship .bin weights.
+    "torch>=2.6",
+    "transformers>=5.25,<6",
+    "sentencepiece>=0.2.1",
+    "sacremoses>=0.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.0.3",
+    "pytest-cov>=7",
+    "httpx>=0.28",
+    "ruff>=0.14",
+]
+
+# Only torch comes from the CPU-only PyTorch index; everything else from PyPI.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["venv"]
+
+[tool.ruff.lint]
+# E/W pycodestyle, F pyflakes, I import order, B bugbear, UP pyupgrade
+select = ["E", "W", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# Measured 97.02% (statements + branches) when this was set; keep a small margin.
+fail_under = 95
+show_missing = true
+skip_covered = false
