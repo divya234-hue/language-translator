@@ -111,6 +111,9 @@ jobs:
         # --disable-pip reads the hashed lock directly: nothing is installed.
         run: pip-audit -r backend/requirements.txt --disable-pip --progress-spinner off
 
+      - name: pip-audit (evaluation lock file)
+        run: pip-audit -r backend/requirements-eval.txt --disable-pip --progress-spinner off
+
       - name: pip-audit (torch)
         # "torch==X+cpu" only exists on the PyTorch index, so pip-audit skips it
         # above. Audit the same release under its PyPI version instead.

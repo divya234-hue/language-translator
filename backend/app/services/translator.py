@@ -2,6 +2,7 @@ import asyncio
 import logging
 import threading
 import time
+import unicodedata
 
 import anyio
 import anyio.to_thread
@@ -186,13 +187,35 @@ def _run_model(pair_key: str, sentences: list[str]) -> list[str]:
     return [" ".join(parts) for parts in joined]
 
 
+def has_translatable_text(piece: str) -> bool:
+    """True if the piece contains a letter or digit in any script.
+
+    str.isalnum() is Unicode-aware: Devanagari letters and digits count, and
+    so do Latin, accented and other scripts. Combining marks (e.g. Hindi
+    vowel signs) are checked too, so a piece made only of them still counts.
+    Pieces without any of these (".", "...", "?!", emoji) are not sent to the
+    model: Marian models answer them with hallucinated text and can run beam
+    search to the 512-token limit, which takes 5-25 s on CPU.
+    """
+    return any(ch.isalnum() or unicodedata.category(ch).startswith("M") for ch in piece)
+
+
 def _translate_blocking(text: str, route: list[str]) -> tuple[str, int]:
-    """Split, run every model of the route (one, or two when pivoting), rebuild."""
+    """Split, run every model of the route (one, or two when pivoting), rebuild.
+
+    Pieces with no letters or digits are copied through unchanged.
+    """
     segments = split_document(text)
     sentences = [s.text for s in segments if s.translate]
+    positions = [i for i, sentence in enumerate(sentences) if has_translatable_text(sentence)]
+    translated = [sentences[i] for i in positions]
     for pair_key in route:
-        sentences = _run_model(pair_key, sentences)
-    return render(segments, sentences), len(sentences)
+        if translated:
+            translated = _run_model(pair_key, translated)
+    output = list(sentences)
+    for i, result in zip(positions, translated, strict=True):
+        output[i] = result
+    return render(segments, output), len(positions)
 
 
 async def translate_text(text: str, source_lang: str, target_lang: str) -> str:

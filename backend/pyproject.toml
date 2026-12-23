@@ -25,6 +25,16 @@ dev = [
     "pytest-cov>=7",
     "httpx>=0.28",
     "ruff>=0.14",
+    # The evaluation's metric code is unit-tested in CI (no data, no models).
+    "sacrebleu>=2.6",
+]
+# Model evaluation only (backend/evaluation/). Never in the runtime lock or
+# the Docker image. ctranslate2 needs no transformers of its own, so it runs
+# against the app's exact torch/transformers pins.
+eval = [
+    "sacrebleu>=2.6",
+    "ctranslate2>=4.9",
+    "psutil>=7",
 ]
 
 # Only torch comes from the CPU-only PyTorch index; everything else from PyPI.

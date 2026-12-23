@@ -4,15 +4,15 @@
 
 A full-stack translation web app. A FastAPI backend runs Helsinki-NLP MarianMT models locally with Hugging Face Transformers and PyTorch, so there is no third-party translation API and no API key. A React + TypeScript frontend calls it over REST.
 
-> **Screenshot:** _placeholder — add `docs/screenshot.png` and replace this line with `![Screenshot](docs/screenshot.png)`._
->
+![Screenshot of the translator UI](docs/screenshot.png)
+
 > **Live demo:** _placeholder — no public deployment yet._
 
 ## Features
 
 - Translation between English, French, German, Spanish and Hindi. Any two different languages can be paired. Pairs without English (for example Hindi → French) are translated through English (hi → en → fr).
 - The backend is the single source of truth for languages and the text limit (`GET /api/languages`). The UI loads both from it and shows loading and error states.
-- Long text is split into sentences and translated in batches. Paragraph breaks are kept and nothing is truncated. `।` and `॥` end Hindi sentences. Common abbreviations (Dr., Mr., Mrs., Ms., Prof., e.g., i.e.) and decimals such as 3.5 do not.
+- Long text is split into sentences and translated in batches. Paragraph breaks are kept and nothing is truncated. Pieces with no letters or digits in any script (".", "?!", emoji) are copied through unchanged without calling the model. `।` and `॥` end Hindi sentences. Common abbreviations (Dr., Mr., Mrs., Ms., Prof., e.g., i.e.) and decimals such as 3.5 do not.
 - Model loading and inference run in a worker thread, so a translation never blocks other requests such as `/health`. Each model loads only once, even under simultaneous first requests.
 - Thread-safe in-memory LRU + TTL translation cache behind a small interface.
 - Per-client rate limit on `POST /api/translate` (429 with `Retry-After`).
@@ -260,14 +260,74 @@ npm run build
 
 No job downloads a model.
 
+## Model evaluation
+
+`backend/evaluation/` measures translation quality and speed for all 20 language pairs: 8 direct, and 12 pivoted through English.
+
+- **What it runs:** the app's own translation path (`translate_text`: splitting, chunking, batching, pivoting). The translation cache is off, and the HTTP layer with its rate limit is not involved.
+- **What it compares:**
+  - **PyTorch fp32:** the app as deployed.
+  - **CTranslate2 int8:** the same pinned models, converted. Only the model load and the generate call are swapped.
+- **Fair comparison:** both engines use the same sentences, beam size (each model's own setting, 4), batch size, CPU thread count and warm-up. Runs happen one at a time, each in its own process.
+- **What it measures:**
+  - quality (spBLEU, chrF)
+  - latency per sentence (p50, p95)
+  - size of the weight files
+  - peak memory of the process
+- **Metrics:**
+  - **spBLEU:** BLEU computed with sacrebleu's `flores200` SentencePiece tokenizer, the same tokenizer for every language. sacrebleu's default `13a` tokenizer only splits on ASCII punctuation, so it would leave Hindi's `।` attached to the word before it.
+  - **chrF:** reported next to spBLEU. It is computed on characters and needs no tokenizer.
+  - **Not comparable with model cards:** spBLEU is a different metric from the 13a BLEU on the OPUS-MT model cards, so the numbers must not be compared with those.
+
+### Results
+
+<!-- EVAL-RESULTS:START -->
+_No results yet. The table is generated from `backend/evaluation/results/flores200-devtest.json` by `python -m evaluation.make_table` after the full run._
+<!-- EVAL-RESULTS:END -->
+
+### Running it
+
+Run from `backend/`. It needs its own venv; the evaluation packages are not in the app's runtime lock.
+
+```powershell
+py -3.12 -m venv evaluation\.venv
+evaluation\.venv\Scripts\python.exe -m pip install -r requirements-eval.txt
+evaluation\.venv\Scripts\python.exe -m evaluation.run_eval --pilot    # 20 sentences per pair
+evaluation\.venv\Scripts\python.exe -m evaluation.run_eval            # full devtest, resumable
+evaluation\.venv\Scripts\python.exe -m evaluation.significance        # paired bootstrap 95% CIs
+evaluation\.venv\Scripts\python.exe -m evaluation.make_table          # writes the table above
+evaluation\.venv\Scripts\python.exe -m evaluation.examples hi-fr -n 3 # weakest sentences of a pair
+```
+
+- **Downloads:** the dataset, the scoring tokenizer, the models and the converted CTranslate2 models go to `backend/evaluation/.data/`, which is git-ignored.
+- **Saving and resuming:** results are saved after every pair and engine. Running the same command again resumes; `--fresh` starts over.
+- **Pilot results:** these stay in `.data/` and are never written to the README.
+- **No mixing of runs:** a results file records hashes of the app's code and the evaluation's code. A run with different code or settings refuses to resume from it.
+- **Confidence intervals:** `evaluation.significance` re-scores the saved outputs and checks that they reproduce the stored scores. It then computes paired bootstrap 95% intervals (1000 resamples) for the CTranslate2 − PyTorch difference in spBLEU and chrF.
+
+### Dataset credit
+
+- **Source:** [FLORES-200](https://github.com/facebookresearch/flores/tree/main/flores200) by Meta AI, downloaded from the original release (`https://dl.fbaipublicfiles.com/nllb/flores200_dataset.tar.gz`). The download is pinned by SHA-256 `b8b0b76783024b85797e5cc75064eb83fc5288b41e9654dabc7be6ae944011f6`.
+- **Licence:** [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- **Papers:**
+  - NLLB Team et al., *No Language Left Behind: Scaling Human-Centered Machine Translation* (2022)
+  - Goyal et al., *The FLORES-101 Evaluation Benchmark for Low-Resource and Multilingual Machine Translation* (2022)
+
 ## Updating dependencies
 
-`backend/pyproject.toml` is the source of truth. After editing it, regenerate both lock files from `backend/`:
+`backend/pyproject.toml` is the source of truth. After editing it, regenerate the lock files from `backend/`:
 
 ```powershell
 pip install uv
-.\scripts\lock-deps.ps1
+.\scripts\lock-deps.ps1                # all three lock files
+.\scripts\lock-deps.ps1 -KeepRuntime   # only requirements-dev.txt and requirements-eval.txt
 ```
+
+- **`requirements.txt`:** the runtime lock, used by the app and the Docker image.
+- **`requirements-dev.txt`:** adds the test tools.
+- **`requirements-eval.txt`:** adds sacrebleu, ctranslate2 and psutil for the evaluation.
+
+The dev and eval locks are constrained to the exact runtime versions.
 
 ## Limitations
 

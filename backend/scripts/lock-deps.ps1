@@ -1,5 +1,14 @@
 # Regenerates the hash-pinned lock files from pyproject.toml.
 # Usage (from backend/):  pip install uv; .\scripts\lock-deps.ps1
+#                         .\scripts\lock-deps.ps1 -KeepRuntime   # only dev + eval
+#
+# requirements.txt       runtime (Docker image, app)
+# requirements-dev.txt   runtime + test tools (CI, local tests)
+# requirements-eval.txt  runtime + model evaluation (backend/evaluation/)
+#
+# The dev and eval locks are constrained to the exact versions in
+# requirements.txt, so tests and the evaluation run the same torch and
+# transformers as the app.
 #
 # --universal  one lock that installs on Windows, Linux (Docker) and macOS
 # --refresh    ignore uv's local cache so the newest PyPI releases are seen
@@ -7,6 +16,7 @@
 # write it into the output; pip still needs it to find "torch==X+cpu", so it
 # is prepended here. Hashes make pip reject any file that differs from the
 # one that was locked, whichever index it comes from.
+param([switch]$KeepRuntime)
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
@@ -14,13 +24,10 @@ $torchIndex = "--extra-index-url https://download.pytorch.org/whl/cpu"
 $common = @("pip", "compile", "pyproject.toml", "--universal", "--python-version", "3.12",
             "--generate-hashes", "--refresh", "--no-header", "--quiet")
 
-foreach ($target in @(
-    @{ File = "requirements.txt";     Extra = @() },
-    @{ File = "requirements-dev.txt"; Extra = @("--extra", "dev") }
-)) {
+function Write-Lock([string]$File, [string[]]$Extra) {
     $tmp = [System.IO.Path]::GetTempFileName()
-    & uv @common @($target.Extra) -o $tmp
-    if ($LASTEXITCODE -ne 0) { throw "uv pip compile failed for $($target.File)" }
+    & uv @common @Extra -o $tmp
+    if ($LASTEXITCODE -ne 0) { throw "uv pip compile failed for $File" }
     $body = Get-Content $tmp -Encoding UTF8
     Remove-Item $tmp
     $header = @(
@@ -30,6 +37,21 @@ foreach ($target in @(
     )
     # UTF-8 without BOM, LF line endings, so pip and Docker read it identically.
     $text = (($header + $body) -join "`n") + "`n"
-    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $target.File), $text, (New-Object System.Text.UTF8Encoding $false))
-    Write-Host "Wrote $($target.File)"
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $File), $text, (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Wrote $File"
+}
+
+if (-not $KeepRuntime) { Write-Lock "requirements.txt" @() }
+
+# "name==version ; marker" lines of the runtime lock, without hashes.
+$pins = Get-Content "requirements.txt" -Encoding UTF8 |
+    Where-Object { $_ -match '^[A-Za-z0-9_.\-]+==' } |
+    ForEach-Object { ($_ -replace '\s*\\$', '').Trim() }
+$constraints = [System.IO.Path]::GetTempFileName()
+[System.IO.File]::WriteAllText($constraints, (($pins -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+try {
+    Write-Lock "requirements-dev.txt"  @("--extra", "dev",  "--constraint", $constraints)
+    Write-Lock "requirements-eval.txt" @("--extra", "eval", "--constraint", $constraints)
+} finally {
+    Remove-Item $constraints
 }

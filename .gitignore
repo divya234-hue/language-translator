@@ -11,3 +11,7 @@ htmlcov/
 .pytest_cache/
 .ruff_cache/
 coverage/
+
+# Model evaluation: downloaded data, converted models, outputs, venv
+backend/evaluation/.data/
+backend/evaluation/.venv/

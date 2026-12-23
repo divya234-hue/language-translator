@@ -7,3 +7,5 @@ tests/
 .pytest_cache/
 scripts/
 requirements-dev.txt
+evaluation/
+requirements-eval.txt

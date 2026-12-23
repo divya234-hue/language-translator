@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -200,3 +201,47 @@ def test_models_load_from_pinned_safetensors_never_pickle(fake_models):
         kwargs = fake_models.load_kwargs[f"Helsinki-NLP/opus-mt-{pair}"]
         assert kwargs["model"] == {"revision": MODEL_REVISIONS[pair], "use_safetensors": True}
         assert kwargs["tokenizer"] == {"revision": MODEL_REVISIONS[pair]}
+
+
+# --- pieces with no letters or digits ----------------------------------------
+
+
+@pytest.mark.parametrize("piece", [".", "...", "?!", "\U0001f44d", "—", "।", "॥", "!!!", "  "])
+def test_punctuation_and_emoji_are_not_translatable_text(piece):
+    assert not translator.has_translatable_text(piece)
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["a", "1.", "OK", "नमस्ते", "मेरा नाम राम है।", "१२३", "\u093e", "é", "Straße", "中文"],
+)
+def test_any_letter_or_digit_in_any_script_is_translatable_text(piece):
+    # "\u093e" is the Hindi vowel sign "ा" on its own: a combining mark, not isalnum().
+    assert translator.has_translatable_text(piece)
+
+
+def test_lone_punctuation_is_copied_through_without_calling_the_model(fake_models):
+    response = client.post(
+        "/api/translate", json={"text": ". Hello.", "source_language": "en", "target_language": "fr"}
+    )
+    assert response.status_code == 200
+    assert response.json()["translated_text"] == ". [en-fr]Hello."
+    assert fake_models["Helsinki-NLP/opus-mt-en-fr"].batches == [["Hello."]]
+
+
+@pytest.mark.parametrize("text", ["?!", "...", "\U0001f44d"])
+def test_input_with_nothing_to_translate_never_loads_a_model(fake_models, text):
+    response = client.post("/api/translate", json={"text": text, "source_language": "en", "target_language": "de"})
+    assert response.status_code == 200
+    assert response.json()["translated_text"] == text
+    assert fake_models.loads == []
+
+
+def test_hindi_sentences_are_still_translated_through_the_pivot(fake_models):
+    response = client.post(
+        "/api/translate", json={"text": "मेरा नाम राम है। ।", "source_language": "hi", "target_language": "fr"}
+    )
+    assert response.status_code == 200
+    assert fake_models["Helsinki-NLP/opus-mt-hi-en"].batches == [["मेरा नाम राम है।"]]
+    assert fake_models["Helsinki-NLP/opus-mt-en-fr"].batches == [["[hi-en]मेरा नाम राम है।"]]
+    assert response.json()["translated_text"] == "[en-fr][hi-en]मेरा नाम राम है। ।"
