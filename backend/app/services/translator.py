@@ -6,9 +6,6 @@ import unicodedata
 
 import anyio
 import anyio.to_thread
-import torch
-from torch.torch_version import TorchVersion
-from transformers import MarianMTModel, MarianTokenizer
 
 from app.config import get_settings
 from app.exceptions import (
@@ -18,29 +15,24 @@ from app.exceptions import (
     ModelUnavailableError,
     SameLanguageError,
 )
+from app.services import engines
 from app.services.cache import get_cache, make_cache_key
 from app.services.languages import MODEL_NAMES, MODEL_REVISIONS, get_translation_route, is_supported
+from app.services.model_store import InvalidModel
 from app.services.text_splitter import chunk_by_token_limit, render, split_document
 
 logger = logging.getLogger("translator")
 
-# How many translations may run model code at the same time. Each generate()
-# call already uses several CPU threads, so running many in parallel only
-# adds memory pressure and contention.
-MAX_CONCURRENT_INFERENCES = 1
+# How many translations may run model code at the same time comes from the
+# MAX_CONCURRENT_TRANSLATIONS setting (see _get_inference_limiter).
 
 # Marian models accept 512 tokens. Inputs are kept well below that so the
-# output (often longer than the input, e.g. en->hi) also fits in 512 tokens.
+# output (often longer than the input, e.g. en->hi) also fits in 512 tokens
+# (MAX_OUTPUT_TOKENS, applied by both engines).
 MAX_INPUT_TOKENS = 256
-MAX_OUTPUT_TOKENS = 512
 BATCH_SIZE = 8
 
-# Minimum supported torch: older versions have an unsafe torch.load()
-# (CVE-2025-32434). Models are loaded from safetensors (see MODEL_REVISIONS),
-# but the floor keeps a vulnerable torch from being installed at all.
-MIN_TORCH_VERSION = (2, 6)
-
-_model_cache: dict[str, tuple[MarianMTModel, MarianTokenizer]] = {}
+_model_cache: dict[str, tuple[object, object]] = {}
 _model_locks: dict[str, threading.Lock] = {}
 _model_locks_guard = threading.Lock()
 
@@ -50,26 +42,19 @@ _limiter_loop: asyncio.AbstractEventLoop | None = None
 
 
 def resolve_device() -> str:
-    requested = get_settings().model_device
-    if requested == "auto":
-        return "cuda" if torch.cuda.is_available() else "cpu"
-    return requested
-
-
-def torch_is_supported(version: str) -> bool:
-    return TorchVersion(version) >= MIN_TORCH_VERSION
+    return engines.get_engine().device()
 
 
 def runtime_problems() -> list[str]:
-    """Reasons this process cannot run the models (empty list = OK)."""
-    problems = []
-    if not torch_is_supported(torch.__version__):
-        problems.append(
-            f"torch {torch.__version__} is too old: torch >= 2.6 is required (CVE-2025-32434 in torch.load)."
-        )
-    if get_settings().model_device == "cuda" and not torch.cuda.is_available():
-        problems.append("MODEL_DEVICE=cuda but no CUDA device is available.")
-    return problems
+    """Reasons this process cannot run any model (empty list = OK)."""
+    return engines.get_engine().problems()
+
+
+def startup_problems() -> list[str]:
+    """Everything that keeps the app from being ready: the runtime checks,
+    then (with CTranslate2) every model that is not converted."""
+    problems = runtime_problems()
+    return problems or engines.get_engine().model_problems()
 
 
 def loaded_models() -> list[str]:
@@ -80,7 +65,7 @@ def _get_inference_limiter() -> anyio.CapacityLimiter:
     global _limiter, _limiter_loop
     loop = asyncio.get_running_loop()
     if _limiter is None or _limiter_loop is not loop:
-        _limiter = anyio.CapacityLimiter(MAX_CONCURRENT_INFERENCES)
+        _limiter = anyio.CapacityLimiter(get_settings().max_concurrent_translations)
         _limiter_loop = loop
     return _limiter
 
@@ -90,7 +75,7 @@ def _get_model_lock(pair_key: str) -> threading.Lock:
         return _model_locks.setdefault(pair_key, threading.Lock())
 
 
-def _load_model(pair_key: str) -> tuple[MarianMTModel, MarianTokenizer]:
+def _load_model(pair_key: str) -> tuple[object, object]:
     """Load a model once, even if several threads ask for it at the same time.
 
     Blocking: must run in a worker thread, never on the event loop.
@@ -113,13 +98,19 @@ def _load_model(pair_key: str) -> tuple[MarianMTModel, MarianTokenizer]:
             logger.error("runtime cannot load models", extra={"problems": problems})
             raise IncompatibleRuntimeError()
 
-        logger.info("loading model", extra={"model": model_name, "revision": revision, "device": device})
+        engine = engines.get_engine()
+        logger.info(
+            "loading model",
+            extra={"model": model_name, "revision": revision, "device": device, "engine": engine.name},
+        )
         start = time.perf_counter()
         try:
-            tokenizer = MarianTokenizer.from_pretrained(model_name, revision=revision)
-            # use_safetensors=True: never fall back to the pickle .bin file.
-            model = MarianMTModel.from_pretrained(model_name, revision=revision, use_safetensors=True).to(device)
-            model.eval()
+            model, tokenizer = engine.load(pair_key)
+        except InvalidModel as e:
+            # Expected operator error (not converted yet, corrupted): a clear
+            # message is more useful than a traceback. Never converted here.
+            logger.error("model unavailable", extra={"model": model_name, "pair": pair_key, "reason": str(e)})
+            raise ModelUnavailableError() from e
         except Exception as e:
             # logger.exception adds exc_type and the full traceback (exc_info)
             # to the JSON line. No user text is in scope here.
@@ -132,18 +123,21 @@ def _load_model(pair_key: str) -> tuple[MarianMTModel, MarianTokenizer]:
             extra={
                 "model": model_name,
                 "device": device,
+                "engine": engine.name,
                 "load_ms": round((time.perf_counter() - start) * 1000, 1),
             },
         )
         return model, tokenizer
 
 
-def _generate(model: MarianMTModel, tokenizer: MarianTokenizer, texts: list[str]) -> list[str]:
+def _generate(model, tokenizer, texts: list[str]) -> list[str]:
     """One batched model call. No truncation: inputs were already chunked."""
-    inputs = tokenizer(texts, return_tensors="pt", padding=True).to(resolve_device())
-    with torch.inference_mode():
-        output_ids = model.generate(**inputs, max_length=MAX_OUTPUT_TOKENS)
-    return tokenizer.batch_decode(output_ids, skip_special_tokens=True)
+    return engines.get_engine().generate(model, tokenizer, texts)
+
+
+def load_model(pair_key: str) -> None:
+    """Load a model now (used to preload at startup). Blocking."""
+    _load_model(pair_key)
 
 
 def _run_model(pair_key: str, sentences: list[str]) -> list[str]:

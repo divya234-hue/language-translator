@@ -70,17 +70,16 @@ def test_formatter_outputs_one_json_object_per_line():
     assert data["level"] == "INFO"
 
 
-def test_model_load_failure_logs_type_and_traceback_but_client_sees_generic_message(monkeypatch, caplog):
+def test_model_load_failure_logs_type_and_traceback_but_client_sees_generic_message(fake_models, monkeypatch, caplog):
     import pickle
 
     from app.exceptions import ModelUnavailableError
     from app.services import translator
 
-    def failing_load(name, **kwargs):
+    def failing_load(pair):
         raise pickle.UnpicklingError("Cannot use weights_only=True with a checkpoint that is not in the zipfile format")
 
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name, **kwargs: object())
-    monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", failing_load)
+    monkeypatch.setattr(fake_models.engine, "load", failing_load)
     caplog.set_level(logging.INFO)
 
     response = client.post(

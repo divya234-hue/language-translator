@@ -1,9 +1,13 @@
-"""Opt-in end-to-end tests with the real MarianMT models (no mocks).
+"""Opt-in end-to-end tests with the real models (no mocks).
 
-Skipped by default and in CI. To run (downloads opus-mt-en-fr and opus-mt-hi-en,
-about 300 MB each, into the Hugging Face cache):
+Skipped by default and in CI. They use the configured engine: with the
+default (CTranslate2) the converted int8 models must exist first:
 
+    python -m app.convert_models
     $env:RUN_SLOW_TESTS = "1"; pytest -m slow -s; Remove-Item Env:RUN_SLOW_TESTS
+
+With INFERENCE_ENGINE=pytorch they download opus-mt-en-fr and opus-mt-hi-en
+(about 300 MB each) into the Hugging Face cache instead.
 """
 
 import pytest

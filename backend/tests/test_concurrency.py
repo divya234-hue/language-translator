@@ -57,19 +57,17 @@ async def test_health_responds_while_translation_is_running(monkeypatch):
         assert response.json()["translated_text"] == "Bonjour"
 
 
-def test_model_is_loaded_once_under_concurrent_first_requests(monkeypatch):
+def test_model_is_loaded_once_under_concurrent_first_requests(fake_models, monkeypatch):
     load_calls = []
 
     fake_model = MagicMock()
-    fake_model.to.return_value = fake_model
 
-    def slow_model_load(name, **kwargs):
-        load_calls.append(name)
+    def slow_model_load(pair):
+        load_calls.append(pair)
         time.sleep(0.2)  # widen the race window
-        return fake_model
+        return fake_model, MagicMock()
 
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name, **kwargs: MagicMock())
-    monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", slow_model_load)
+    monkeypatch.setattr(fake_models.engine, "load", slow_model_load)
 
     workers = 8
     barrier = threading.Barrier(workers)
@@ -81,14 +79,15 @@ def test_model_is_loaded_once_under_concurrent_first_requests(monkeypatch):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(lambda _: first_request(), range(workers)))
 
-    assert load_calls == ["Helsinki-NLP/opus-mt-en-fr"]
+    assert load_calls == ["en-fr"]
     # Every caller got the same model instance.
     assert all(model is fake_model for model, _tokenizer in results)
 
 
 @pytest.mark.anyio
-async def test_concurrent_inference_is_limited(monkeypatch):
-    monkeypatch.setattr(translator, "MAX_CONCURRENT_INFERENCES", 2)
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_concurrent_inference_is_limited_by_setting(configure, monkeypatch, limit):
+    configure(max_concurrent_translations=limit)
 
     active = 0
     max_active = 0
@@ -109,4 +108,4 @@ async def test_concurrent_inference_is_limited(monkeypatch):
     results = await asyncio.gather(*[translator.translate_text(f"text {i}", "en", "fr") for i in range(6)])
 
     assert results == [f"TEXT {i}" for i in range(6)]
-    assert max_active == 2
+    assert max_active == limit

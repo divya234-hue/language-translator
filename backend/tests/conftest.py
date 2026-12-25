@@ -16,7 +16,8 @@ import pytest  # noqa: E402
 
 from app.config import Settings, get_settings  # noqa: E402
 from app.routes.rate_limit import reset_rate_limiter  # noqa: E402
-from app.services import cache, translator  # noqa: E402
+from app.services import cache, engines, translator  # noqa: E402
+from app.services.languages import MODEL_NAMES  # noqa: E402
 
 # A developer's backend/.env must not change test results.
 Settings.model_config["env_file"] = None
@@ -30,6 +31,12 @@ def reset_app_state() -> None:
     translator._model_locks.clear()
     translator._limiter = None
     translator._limiter_loop = None
+    engines.reset_engine()
+
+
+# The real engine factory, for tests that check engine selection or the real
+# engine classes (with their model libraries patched). See real_get_engine.
+REAL_GET_ENGINE = engines.get_engine
 
 
 def pytest_collection_modifyitems(config, items):
@@ -47,7 +54,7 @@ def anyio_backend():
 
 
 @pytest.fixture(autouse=True)
-def isolate_app(monkeypatch, request):
+def isolate_app(monkeypatch, request, tmp_path):
     """Reset shared state, default settings, and forbid real model loading."""
     for name in Settings.model_fields:
         monkeypatch.delenv(name.upper(), raising=False)
@@ -59,11 +66,11 @@ def isolate_app(monkeypatch, request):
         reset_app_state()
         return
 
-    def _no_download(*args, **kwargs):
-        raise RuntimeError("Tests must mock the model; real loading is forbidden.")
-
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", _no_download)
-    monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", _no_download)
+    # Never read a developer's backend/models folder.
+    monkeypatch.setenv("MODELS_DIR", str(tmp_path / "models"))
+    # Default engine: loading any model fails loudly. fake_models replaces it.
+    monkeypatch.setattr(engines, "get_engine", lambda: FORBIDDEN_ENGINE)
+    _forbid_model_libraries(monkeypatch)
     yield
     reset_app_state()
 
@@ -81,25 +88,45 @@ def configure(monkeypatch) -> Callable[..., Settings]:
     return _configure
 
 
-# --- Fake Marian model/tokenizer: same call shapes as the real ones ----------
+def _forbid_model_libraries(monkeypatch) -> None:
+    """Even a real engine class cannot load a real model in a mocked test."""
+
+    def _no_download(*args, **kwargs):
+        raise RuntimeError("Tests must mock the model; real loading is forbidden.")
+
+    try:
+        import transformers
+
+        monkeypatch.setattr(transformers.MarianTokenizer, "from_pretrained", _no_download)
+        monkeypatch.setattr(transformers.MarianMTModel, "from_pretrained", _no_download)
+    except ImportError:
+        pass
+    try:
+        import ctranslate2
+
+        monkeypatch.setattr(ctranslate2, "Translator", _no_download)
+    except ImportError:
+        pass
 
 
-class FakeBatch(dict):
-    def to(self, device):
-        return self
+@pytest.fixture
+def real_get_engine(monkeypatch):
+    """Use the real engine factory (engine chosen by INFERENCE_ENGINE)."""
+    monkeypatch.setattr(engines, "get_engine", REAL_GET_ENGINE)
+    engines.reset_engine()
+    return REAL_GET_ENGINE
+
+
+# --- Fake engine, tokenizer and model: same call shapes as the real ones ------
 
 
 class FakeTokenizer:
     """Counts one token per word plus one end-of-sentence token."""
 
-    def __call__(self, texts, return_tensors=None, padding=False, **kwargs):
+    def __call__(self, texts, **kwargs):
         assert "truncation" not in kwargs, "input must never be truncated"
-        if isinstance(texts, str):
-            return {"input_ids": list(range(len(texts.split()) + 1))}
-        return FakeBatch(texts=list(texts))
-
-    def batch_decode(self, outputs, skip_special_tokens=True):
-        return list(outputs)
+        assert isinstance(texts, str), "the translator only tokenizes single pieces to count tokens"
+        return {"input_ids": list(range(len(texts.split()) + 1))}
 
 
 class FakeModel:
@@ -108,23 +135,50 @@ class FakeModel:
         self.transform = transform
         self.batches: list[list[str]] = []
 
-    def to(self, device):
-        return self
 
-    def eval(self):
-        return self
+class FakeEngine:
+    """Implements engines.InferenceEngine without any model library."""
 
-    def generate(self, texts, max_length):
-        self.batches.append(list(texts))
-        return [self.transform(self.model_name, t) for t in texts]
+    name = "fake"
+
+    def __init__(self, registry=None):
+        self.registry = registry
+        self.runtime_problems: list[str] = []
+        self.missing: list[str] = []
+
+    def device(self) -> str:
+        return "cpu"
+
+    def problems(self) -> list[str]:
+        return list(self.runtime_problems)
+
+    def model_problems(self) -> list[str]:
+        return list(self.missing)
+
+    def load(self, pair: str):
+        if self.registry is None:
+            raise RuntimeError("Tests must mock the model; real loading is forbidden.")
+        name = MODEL_NAMES[pair]
+        model = FakeModel(name, lambda n, t: self.registry.transform(n, t))
+        self.registry[name] = model
+        self.registry.loads.append(name)
+        return model, FakeTokenizer()
+
+    def generate(self, model: FakeModel, tokenizer, texts: list[str]) -> list[str]:
+        model.batches.append(list(texts))
+        return [model.transform(model.model_name, t) for t in texts]
+
+
+FORBIDDEN_ENGINE = FakeEngine()
 
 
 @pytest.fixture
 def fake_models(monkeypatch):
-    """Replace from_pretrained with fakes. Default output: "[en-fr]text".
+    """Install a fake engine. Default output: "[en-fr]text".
 
     Returns a dict model_name -> FakeModel to inspect the batches it received.
     Set fake_models.transform = f(model_name, text) to change the output.
+    fake_models.engine is the FakeEngine (runtime_problems, missing, load).
     """
 
     def default_transform(model_name: str, text: str) -> str:
@@ -135,20 +189,7 @@ def fake_models(monkeypatch):
         transform = staticmethod(default_transform)
 
     registry = Registry()
-    registry.loads = []  # every model from_pretrained call, in order
-    registry.load_kwargs = {}  # model name -> {"model": kwargs, "tokenizer": kwargs}
-
-    def load_model(name, **kwargs):
-        model = FakeModel(name, lambda n, t: registry.transform(n, t))
-        registry[name] = model
-        registry.loads.append(name)
-        registry.load_kwargs.setdefault(name, {})["model"] = kwargs
-        return model
-
-    def load_tokenizer(name, **kwargs):
-        registry.load_kwargs.setdefault(name, {})["tokenizer"] = kwargs
-        return FakeTokenizer()
-
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", load_tokenizer)
-    monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", load_model)
+    registry.loads = []  # every model load, in order (model names)
+    registry.engine = FakeEngine(registry)
+    monkeypatch.setattr(engines, "get_engine", lambda: registry.engine)
     return registry

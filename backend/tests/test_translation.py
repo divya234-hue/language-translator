@@ -190,19 +190,6 @@ def test_every_model_is_pinned_to_a_full_commit_sha():
         assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision), pair
 
 
-def test_models_load_from_pinned_safetensors_never_pickle(fake_models):
-    # The opus-mt pytorch_model.bin files are legacy pickles that torch >= 2.6
-    # cannot load safely; loading must use the pinned safetensors revision.
-    from app.services.languages import MODEL_REVISIONS
-
-    response = client.post("/api/translate", json={"text": "नमस्ते", "source_language": "hi", "target_language": "fr"})
-    assert response.status_code == 200
-    for pair in ("hi-en", "en-fr"):
-        kwargs = fake_models.load_kwargs[f"Helsinki-NLP/opus-mt-{pair}"]
-        assert kwargs["model"] == {"revision": MODEL_REVISIONS[pair], "use_safetensors": True}
-        assert kwargs["tokenizer"] == {"revision": MODEL_REVISIONS[pair]}
-
-
 # --- pieces with no letters or digits ----------------------------------------
 
 

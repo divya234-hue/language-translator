@@ -1,13 +1,48 @@
 # Starts the backend API and the frontend.
 #   docker compose up --build
+# First start: the one-time "convert" service downloads the 8 pinned models
+# and converts them to CTranslate2 int8 in the "models" volume (a few
+# minutes); the backend starts only if that succeeds. Later starts skip
+# models that are already converted and verified.
 # Host ports (defaults 8000 and 8080) can be changed, e.g.:
 #   $env:BACKEND_PORT=8081; $env:FRONTEND_PORT=8080; docker compose up --build
 name: language-translator
 
+x-hardening: &hardening
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
 services:
+  convert:
+    <<: *hardening
+    build:
+      context: ./backend
+      target: convert
+    image: language-translator-convert
+    environment:
+      # Set HF_HUB_OFFLINE=1 to convert only from the Hugging Face cache volume.
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    volumes:
+      - models:/models
+      - hf-cache:/data/huggingface
+    restart: "no"
+
   backend:
-    build: ./backend
+    <<: *hardening
+    build:
+      context: ./backend
+      target: runtime
     image: language-translator-backend
+    depends_on:
+      convert:
+        # If the conversion fails, compose stops here with an error and the
+        # backend is not started.
+        condition: service_completed_successfully
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     env_file:
@@ -17,20 +52,15 @@ services:
       # The browser loads the UI from the frontend port, so that origin must
       # be allowed. Set CORS_ORIGINS to override.
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${FRONTEND_PORT:-8080}}
-      # Set HF_HUB_OFFLINE=1 to use only models already in the cache volume.
-      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      # Load every model at startup: no slow first request. /ready (and so the
+      # healthcheck) stays 503 until they have loaded.
+      PRELOAD_MODELS: ${PRELOAD_MODELS:-all}
     volumes:
-      - hf-cache:/data/huggingface
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
+      - models:/models:ro
     restart: unless-stopped
 
   frontend:
+    <<: *hardening
     build:
       context: ./frontend
       args:
@@ -41,14 +71,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
     restart: unless-stopped
 
 volumes:
+  models:
   hf-cache:

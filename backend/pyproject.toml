@@ -1,6 +1,6 @@
-# Source of truth for backend dependencies. requirements.txt and
-# requirements-dev.txt are generated lock files: do not edit them by hand.
-# Regenerate them with the commands in README.md ("Updating dependencies").
+# Source of truth for backend dependencies. The requirements*.txt files are
+# generated lock files: do not edit them by hand. Regenerate them with
+# scripts/lock-deps.ps1 (see README.md, "Updating dependencies").
 [project]
 name = "language-translator-backend"
 version = "0.1.0"
@@ -11,15 +11,22 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "anyio>=4.16,<5",
-    # torch>=2.6: older torch has an unsafe torch.load() (CVE-2025-32434).
-    # Models are loaded from safetensors (app/services/languages.py).
-    "torch>=2.6",
+    # The default engine: serves the int8 models made by app/convert_models.py.
+    "ctranslate2>=4.9",
+    # Only MarianTokenizer is used at runtime; it needs sentencepiece, not torch.
     "transformers>=5.25,<6",
     "sentencepiece>=0.2.1",
     "sacremoses>=0.2",
 ]
 
 [project.optional-dependencies]
+# torch is never in the runtime lock or the runtime image. It is needed to
+# convert the models, for the evaluation, and for INFERENCE_ENGINE=pytorch.
+# torch>=2.6: older torch has an unsafe torch.load() (CVE-2025-32434); the
+# models are loaded from safetensors anyway (app/services/languages.py).
+convert = [
+    "torch>=2.6",
+]
 dev = [
     "pytest>=9.0.3",
     "pytest-cov>=7",
@@ -27,14 +34,14 @@ dev = [
     "ruff>=0.14",
     # The evaluation's metric code is unit-tested in CI (no data, no models).
     "sacrebleu>=2.6",
+    # The PyTorch engine's tests import torch (no model is downloaded).
+    "torch>=2.6",
 ]
-# Model evaluation only (backend/evaluation/). Never in the runtime lock or
-# the Docker image. ctranslate2 needs no transformers of its own, so it runs
-# against the app's exact torch/transformers pins.
+# Model evaluation only (backend/evaluation/).
 eval = [
     "sacrebleu>=2.6",
-    "ctranslate2>=4.9",
     "psutil>=7",
+    "torch>=2.6",
 ]
 
 # Only torch comes from the CPU-only PyTorch index; everything else from PyPI.

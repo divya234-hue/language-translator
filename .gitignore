@@ -15,3 +15,6 @@ coverage/
 # Model evaluation: downloaded data, converted models, outputs, venv
 backend/evaluation/.data/
 backend/evaluation/.venv/
+
+# Converted CTranslate2 models (python -m app.convert_models)
+backend/models/

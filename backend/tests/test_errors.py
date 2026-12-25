@@ -41,12 +41,11 @@ def test_status_mapping(exc, status):
     assert status_for(exc) == status
 
 
-def test_model_load_failure_returns_503_without_internal_details(monkeypatch):
-    def broken_load(name, **kwargs):
+def test_model_load_failure_returns_503_without_internal_details(fake_models, monkeypatch):
+    def broken_load(pair):
         raise OSError(f"cannot read {SECRET}")
 
-    monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", broken_load)
-    monkeypatch.setattr(translator.MarianTokenizer, "from_pretrained", lambda name, **kwargs: object())
+    monkeypatch.setattr(fake_models.engine, "load", broken_load)
 
     response = client.post("/api/translate", json=PAYLOAD)
 
@@ -90,24 +89,25 @@ def test_validation_error_does_not_echo_the_text():
     assert set(response.json()["detail"][0]) == {"loc", "msg", "type"}
 
 
-def test_old_torch_cannot_load_models(monkeypatch, fake_models):
-    monkeypatch.setattr(translator.torch, "__version__", "2.4.1+cpu")
+def test_runtime_problem_blocks_model_loading(fake_models):
+    # e.g. torch too old for the PyTorch engine, or ctranslate2 missing.
+    fake_models.engine.runtime_problems = [f"torch 2.4.1 is too old {SECRET}"]
     response = client.post("/api/translate", json=PAYLOAD)
     assert response.status_code == 503
     assert response.json() == {"detail": IncompatibleRuntimeError.public_message}
 
 
 def test_failed_model_load_is_retried_on_the_next_request(fake_models, monkeypatch):
-    working_load = translator.MarianMTModel.from_pretrained
+    working_load = fake_models.engine.load
     attempts = []
 
-    def flaky_load(name, **kwargs):
-        attempts.append(name)
+    def flaky_load(pair):
+        attempts.append(pair)
         if len(attempts) == 1:
             raise OSError("network down")
-        return working_load(name, **kwargs)
+        return working_load(pair)
 
-    monkeypatch.setattr(translator.MarianMTModel, "from_pretrained", flaky_load)
+    monkeypatch.setattr(fake_models.engine, "load", flaky_load)
 
     assert client.post("/api/translate", json=PAYLOAD).status_code == 503
     second = client.post("/api/translate", json=PAYLOAD)

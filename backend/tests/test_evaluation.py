@@ -270,37 +270,30 @@ def test_all_twenty_pairs_with_the_eight_direct_ones_first():
     assert all(len(get_translation_route(*p.split("-"))) == 2 for p in ALL_PAIRS[8:])
 
 
-def test_ct2_generate_uses_the_same_tokenizer_the_models_beam_and_length():
-    class FakeTokenizer:
-        def __call__(self, texts):
-            return {"input_ids": [[ord(c) for c in t] for t in texts]}
+def test_ct2_engine_models_live_in_the_data_directory_named_by_pinned_revision(tmp_path):
+    from app.services import model_store
 
-        def convert_ids_to_tokens(self, ids):
-            return [chr(i) for i in ids]
-
-        def convert_tokens_to_ids(self, tokens):
-            return [ord(t) for t in tokens]
-
-        def batch_decode(self, ids, skip_special_tokens):
-            assert skip_special_tokens
-            return ["".join(chr(i) for i in seq).upper() for seq in ids]
-
-    calls = {}
-
-    class FakeTranslator:
-        def translate_batch(self, source, beam_size, max_decoding_length):
-            calls.update(source=source, beam_size=beam_size, max_decoding_length=max_decoding_length)
-            return [SimpleNamespace(hypotheses=[tokens]) for tokens in source]
-
-    generate = engines.make_ct2_generate(max_decoding_length=512)
-    model = engines.Ct2Model(FakeTranslator(), beam_size=6)
-    assert generate(model, FakeTokenizer(), ["ab", "c"]) == ["AB", "C"]
-    assert calls == {"source": [["a", "b"], ["c"]], "beam_size": 6, "max_decoding_length": 512}
-
-
-def test_converted_model_directory_names_the_pinned_revision(tmp_path):
-    path = engines.ct2_model_dir(tmp_path, "hi-en")
+    models_dir = engines.ct2_models_dir(tmp_path)
+    assert models_dir == tmp_path / "ct2"
+    path = model_store.model_dir(models_dir, "hi-en")
     assert MODEL_REVISIONS["hi-en"][:12] in path.name and path.name.endswith("int8")
+
+
+def test_each_evaluation_engine_maps_to_an_app_engine():
+    assert set(engines.APP_ENGINE) == set(engines.ENGINES)
+    assert set(engines.APP_ENGINE.values()) == {"pytorch", "ctranslate2"}
+
+
+def test_ensure_ct2_model_converts_only_when_not_valid(tmp_path, monkeypatch):
+    import app.convert_models as convert_models
+
+    converted = []
+    valid = {"en-fr": True, "hi-en": False}
+    monkeypatch.setattr(convert_models, "is_valid", lambda models_dir, pair: valid[pair])
+    monkeypatch.setattr(convert_models, "convert", lambda models_dir, pair: converted.append(pair))
+    engines.ensure_ct2_model(tmp_path, "en-fr")
+    engines.ensure_ct2_model(tmp_path, "hi-en")
+    assert converted == ["hi-en"]
 
 
 # --- README table ------------------------------------------------------------

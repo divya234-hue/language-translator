@@ -9,3 +9,4 @@ scripts/
 requirements-dev.txt
 evaluation/
 requirements-eval.txt
+models/

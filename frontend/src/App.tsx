@@ -17,8 +17,6 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
-  // Lazy initialiser: read localStorage once on mount, without an effect
-  // that would render once with [] and then again with the stored history.
   const [history, setHistory] = useState<TranslationHistoryItem[]>(() => getHistory());
   const {
     languages,

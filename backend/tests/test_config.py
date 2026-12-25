@@ -90,7 +90,36 @@ def test_text_limit_follows_setting(configure, monkeypatch):
     assert "limit is 10" in too_long.json()["detail"][0]["msg"]
 
 
-def test_device_auto_falls_back_to_cpu(configure, monkeypatch):
+def test_device_auto_falls_back_to_cpu(configure, monkeypatch, real_get_engine):
+    import ctranslate2
+
     configure(model_device="auto")
-    monkeypatch.setattr(translator.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 0)
     assert translator.resolve_device() == "cpu"
+
+
+def test_inference_defaults():
+    s = Settings()
+    assert s.inference_engine == "ctranslate2"
+    assert s.preload_models == []
+    assert s.models_dir.name == "models"
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("INFERENCE_ENGINE", "onnx"),
+        ("INFERENCE_THREADS", "-1"),
+        ("MAX_CONCURRENT_TRANSLATIONS", "0"),
+        ("PRELOAD_MODELS", "xx-yy"),
+    ],
+)
+def test_invalid_inference_values_are_rejected(monkeypatch, key, value):
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_measured_concurrency_defaults():
+    s = Settings()
+    assert (s.inference_threads, s.max_concurrent_translations) == (4, 2)

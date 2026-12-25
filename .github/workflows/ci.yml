@@ -58,6 +58,43 @@ jobs:
         # fail_under is set in pyproject.toml ([tool.coverage.report]).
         run: pytest --cov --cov-report=term-missing
 
+  backend-runtime:
+    name: Backend runtime installs and imports without torch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      HF_HUB_OFFLINE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # keep in sync with backend/Dockerfile
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install the runtime lock only
+        run: python -m pip install -r requirements.txt
+
+      - name: torch is not installed and the app imports without it
+        # No models here: /ready would report them missing, which is expected.
+        run: |
+          python - <<'PY'
+          import importlib.util, sys
+          assert importlib.util.find_spec("torch") is None, "torch is in the runtime lock"
+          import app.main
+          from app.services import engines
+          assert isinstance(engines.get_engine(), engines.Ct2Engine)
+          assert "torch" not in sys.modules
+          print("runtime OK without torch")
+          PY
+
   frontend:
     name: Frontend (ESLint, Vitest, build)
     runs-on: ubuntu-latest
@@ -111,6 +148,9 @@ jobs:
         # --disable-pip reads the hashed lock directly: nothing is installed.
         run: pip-audit -r backend/requirements.txt --disable-pip --progress-spinner off
 
+      - name: pip-audit (conversion lock file)
+        run: pip-audit -r backend/requirements-convert.txt --disable-pip --progress-spinner off
+
       - name: pip-audit (evaluation lock file)
         run: pip-audit -r backend/requirements-eval.txt --disable-pip --progress-spinner off
 
@@ -118,7 +158,7 @@ jobs:
         # "torch==X+cpu" only exists on the PyTorch index, so pip-audit skips it
         # above. Audit the same release under its PyPI version instead.
         run: |
-          version=$(grep -oP '^torch==\K[0-9.]+(?=\+cpu)' backend/requirements.txt)
+          version=$(grep -oP '^torch==\K[0-9.]+(?=\+cpu)' backend/requirements-convert.txt)
           echo "torch==${version}" > "$RUNNER_TEMP/torch.txt"
           pip-audit -r "$RUNNER_TEMP/torch.txt" --disable-pip --no-deps --progress-spinner off
 

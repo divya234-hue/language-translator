@@ -35,25 +35,26 @@ async def _translate_all(texts: list[str], source: str, target: str) -> tuple[li
 
 
 def run(job: dict) -> dict:
-    import torch
+    from evaluation import engines
+
+    data_dir = Path(job["data_dir"])
+    threads = job["threads"]
+    # The app's own engine, chosen and configured through its settings.
+    os.environ["INFERENCE_ENGINE"] = engines.APP_ENGINE[job["engine"]]
+    os.environ["MODELS_DIR"] = str(engines.ct2_models_dir(data_dir))
+    os.environ["INFERENCE_THREADS"] = str(threads)
+    os.environ["MAX_CONCURRENT_TRANSLATIONS"] = "1"
 
     from app.services import translator
     from app.services.cache import get_cache
     from app.services.languages import get_translation_route
-    from evaluation import dataset, engines, system
+    from evaluation import dataset, system
 
     baseline_rss = system.rss_bytes()
-    threads = job["threads"]
-    torch.set_num_threads(threads)
-    data_dir = Path(job["data_dir"])
     source, target = job["pair"].split("-")
     route = get_translation_route(source, target)
-
-    # The app decodes with each model's own generation_config (e.g. hi-en uses
-    # beam 6, the others 4); CTranslate2 is given exactly the same values.
-    beam_sizes = {pair: engines.pytorch_beam_size(pair) for pair in route}
-    if job["engine"] == engines.CT2_INT8:
-        engines.install_ct2(data_dir, threads, beam_sizes)
+    # Each model decodes with its own beam size (hi-en 6, the others 4).
+    beam_sizes = {pair: engines.beam_size(job["engine"], pair, data_dir) for pair in route}
 
     load_start = time.perf_counter()
     for pair in route:

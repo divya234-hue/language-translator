@@ -1,14 +1,18 @@
 # Regenerates the hash-pinned lock files from pyproject.toml.
 # Usage (from backend/):  pip install uv; .\scripts\lock-deps.ps1
-#                         .\scripts\lock-deps.ps1 -KeepRuntime   # only dev + eval
+#                         .\scripts\lock-deps.ps1 -KeepRuntime   # keep requirements.txt as it is
+#                         .\scripts\lock-deps.ps1 -Upgrade       # move every pin to the newest release
 #
-# requirements.txt       runtime (Docker image, app)
-# requirements-dev.txt   runtime + test tools (CI, local tests)
-# requirements-eval.txt  runtime + model evaluation (backend/evaluation/)
+# requirements.txt          runtime: the app with CTranslate2 (no torch); runtime Docker image
+# requirements-convert.txt  runtime + torch: model conversion, INFERENCE_ENGINE=pytorch
+# requirements-dev.txt      runtime + torch + test tools (CI, local tests)
+# requirements-eval.txt     runtime + torch + model evaluation (backend/evaluation/)
 #
-# The dev and eval locks are constrained to the exact versions in
-# requirements.txt, so tests and the evaluation run the same torch and
-# transformers as the app.
+# Without -Upgrade, versions already in a lock file are kept (uv treats the
+# old file as preferences), so adding or removing one dependency does not
+# move every other pin. The convert lock is constrained to the runtime pins,
+# and the dev and eval locks to the convert pins, so all four agree on every
+# shared package (same ctranslate2, transformers and torch everywhere).
 #
 # --universal  one lock that installs on Windows, Linux (Docker) and macOS
 # --refresh    ignore uv's local cache so the newest PyPI releases are seen
@@ -16,18 +20,30 @@
 # write it into the output; pip still needs it to find "torch==X+cpu", so it
 # is prepended here. Hashes make pip reject any file that differs from the
 # one that was locked, whichever index it comes from.
-param([switch]$KeepRuntime)
+param([switch]$KeepRuntime, [switch]$Upgrade)
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
 $torchIndex = "--extra-index-url https://download.pytorch.org/whl/cpu"
 $common = @("pip", "compile", "pyproject.toml", "--universal", "--python-version", "3.12",
             "--generate-hashes", "--refresh", "--no-header", "--quiet")
+if ($Upgrade) { $common += "--upgrade" }
+$utf8 = New-Object System.Text.UTF8Encoding $false
 
-function Write-Lock([string]$File, [string[]]$Extra) {
+# "name==version ; marker" lines of a lock file, without hashes or options.
+function Get-Pins([string]$File) {
+    if (-not (Test-Path $File)) { return @() }
+    Get-Content $File -Encoding UTF8 |
+        Where-Object { $_ -match '^[A-Za-z0-9_.\-]+==' } |
+        ForEach-Object { ($_ -replace '\s*\\$', '').Trim() }
+}
+
+function Write-Lock([string]$File, [string[]]$Extra, [string[]]$Prefer) {
     $tmp = [System.IO.Path]::GetTempFileName()
+    # Existing pins as preferences: uv keeps them unless they conflict.
+    [System.IO.File]::WriteAllText($tmp, (($Prefer -join "`n") + "`n"), $utf8)
     & uv @common @Extra -o $tmp
-    if ($LASTEXITCODE -ne 0) { throw "uv pip compile failed for $File" }
+    if ($LASTEXITCODE -ne 0) { Remove-Item $tmp; throw "uv pip compile failed for $File" }
     $body = Get-Content $tmp -Encoding UTF8
     Remove-Item $tmp
     $header = @(
@@ -37,21 +53,31 @@ function Write-Lock([string]$File, [string[]]$Extra) {
     )
     # UTF-8 without BOM, LF line endings, so pip and Docker read it identically.
     $text = (($header + $body) -join "`n") + "`n"
-    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $File), $text, (New-Object System.Text.UTF8Encoding $false))
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $File), $text, $utf8)
     Write-Host "Wrote $File"
 }
 
-if (-not $KeepRuntime) { Write-Lock "requirements.txt" @() }
-
-# "name==version ; marker" lines of the runtime lock, without hashes.
-$pins = Get-Content "requirements.txt" -Encoding UTF8 |
-    Where-Object { $_ -match '^[A-Za-z0-9_.\-]+==' } |
-    ForEach-Object { ($_ -replace '\s*\\$', '').Trim() }
-$constraints = [System.IO.Path]::GetTempFileName()
-[System.IO.File]::WriteAllText($constraints, (($pins -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
-try {
-    Write-Lock "requirements-dev.txt"  @("--extra", "dev",  "--constraint", $constraints)
-    Write-Lock "requirements-eval.txt" @("--extra", "eval", "--constraint", $constraints)
-} finally {
-    Remove-Item $constraints
+function New-Constraints([string]$File) {
+    $path = [System.IO.Path]::GetTempFileName()
+    [System.IO.File]::WriteAllText($path, (((Get-Pins $File) -join "`n") + "`n"), $utf8)
+    return $path
 }
+
+# Preferences for every lock: its own old pins, then the other locks' pins
+# (so a package moving between locks keeps its version).
+$allPins = @("requirements.txt", "requirements-convert.txt", "requirements-dev.txt", "requirements-eval.txt") |
+    ForEach-Object { Get-Pins $_ }
+function Get-Preferences([string]$File) { @(Get-Pins $File) + @($allPins) }
+
+if (-not $KeepRuntime) { Write-Lock "requirements.txt" @() (Get-Preferences "requirements.txt") }
+
+$runtime = New-Constraints "requirements.txt"
+try {
+    Write-Lock "requirements-convert.txt" @("--extra", "convert", "--constraint", $runtime) (Get-Preferences "requirements-convert.txt")
+} finally { Remove-Item $runtime }
+
+$convert = New-Constraints "requirements-convert.txt"
+try {
+    Write-Lock "requirements-dev.txt"  @("--extra", "dev",  "--constraint", $convert) (Get-Preferences "requirements-dev.txt")
+    Write-Lock "requirements-eval.txt" @("--extra", "eval", "--constraint", $convert) (Get-Preferences "requirements-eval.txt")
+} finally { Remove-Item $convert }
